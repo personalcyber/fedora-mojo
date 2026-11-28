@@ -62,6 +62,9 @@ check_recipe_syntax "update"
 check "FreeIPA client package present" \
   "rpm -q freeipa-client"
 
+check "libatomic present (prebuilt Node used by user-installed agents like hermes needs libatomic.so.1)" \
+  "ldconfig -p | grep -q libatomic.so.1"
+
 check_recipe_syntax "brew-setup"
 
 check "alsa-sof-firmware package present" \
