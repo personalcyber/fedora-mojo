@@ -1,8 +1,10 @@
 # fedora-mojo ujust recipes
 
-# Update the system to the latest image
+# Update everything now: stage the latest image (applies on next reboot)
+# and update system Flatpaks. The same updater runs daily via a timer;
+# Homebrew is updated by a per-user timer (or `brew upgrade` yourself).
 update:
-    sudo bootc upgrade
+    sudo /usr/libexec/fedora-mojo/update-all
 
 # Bootstrap a private Homebrew install for members of the "brew" group
 brew-setup:

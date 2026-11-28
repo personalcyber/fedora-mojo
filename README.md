@@ -129,9 +129,10 @@ re-verifies the image on every change before it's published.
   commands. Run `ujust --list` on a deployed machine to see every
   available recipe (`update`, `brew-setup`, `chromebook-keyboard`,
   `tailscale-up`, `tailscale-down`).
-- **`bootc upgrade`** via `ujust update` is the supported way to pull
-  a newer published image and apply it on next boot — see Deployment
-  below.
+- **Unattended updates**: a daily systemd timer stages the newest
+  published image (applied on next boot, never an automatic reboot) and
+  updates system Flatpaks; `ujust update` runs the same updater on
+  demand — see Deployment below.
 - **Branded boot splash**: a Plymouth theme shows the Fedora Mojo spark
   mark and wordmark from early boot, so machines running this image
   are clearly identifiable as Fedora Mojo rather than stock Fedora.
@@ -253,17 +254,30 @@ On first boot:
 
 ### 5. Ongoing updates
 
-Each machine updates itself in place by pulling the newer published
-image and rebooting into it:
+Machines keep themselves current. A daily timer
+(`fedora-mojo-update.timer`, with a random delay, catching up after
+sleep, and skipping metered connections) runs the updater, which:
+
+- stages the newest published image with `bootc upgrade` — it takes
+  effect on the **next reboot**; machines are never rebooted
+  automatically;
+- updates system Flatpaks and removes unused runtimes.
+
+Each `brew`-group user also gets a per-user timer that runs `brew update
+&& brew upgrade` on their private Homebrew while they are logged in
+(skipped entirely for users without `~/.homebrew`).
+
+To update right now:
 
 ```sh
 ujust update
 ```
 
-This is a thin wrapper over `sudo bootc upgrade`. There's no package
-manager drift to manage on these machines — all package changes ship
-as a new image build through the same CI pipeline that produced the
-one currently running.
+This runs the same updater via `sudo`. Check what the timers did with
+`systemctl list-timers` and `journalctl -u fedora-mojo-update.service`.
+There's no package manager drift to manage on these machines — all
+package changes ship as a new image build through the same CI pipeline
+that produced the one currently running.
 
 ### Customizing for your own fleet
 

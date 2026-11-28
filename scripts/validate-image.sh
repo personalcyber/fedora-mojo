@@ -59,6 +59,9 @@ check "dracut hostonly=no in effect (shipped initramfs is generic, not tied to t
 
 check_recipe_syntax "update"
 
+check "ujust update runs the all-in-one updater" \
+  "just --justfile /usr/share/fedora-mojo/justfile --show update | grep -q '/usr/libexec/fedora-mojo/update-all'"
+
 check "FreeIPA client package present" \
   "rpm -q freeipa-client"
 
