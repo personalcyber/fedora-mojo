@@ -65,6 +65,9 @@ check "FreeIPA client package present" \
 check "libatomic present (prebuilt Node used by user-installed agents like hermes needs libatomic.so.1)" \
   "ldconfig -p | grep -q libatomic.so.1"
 
+check "C/C++ build toolchain present (node-pty has no Linux prebuild; hermes desktop compiles it with node-gyp)" \
+  "command -v make && command -v gcc && command -v g++"
+
 check_recipe_syntax "brew-setup"
 
 check "alsa-sof-firmware package present" \
