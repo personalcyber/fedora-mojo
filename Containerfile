@@ -269,3 +269,14 @@ COPY --from=ffpolicy-builder /tmp/policies.json /usr/lib64/firefox/distribution/
 COPY justfile /usr/share/fedora-mojo/justfile
 COPY scripts/ujust /usr/bin/ujust
 RUN chmod +x /usr/bin/ujust
+
+# Unattended updates: /usr/libexec/fedora-mojo/update-all stages the next
+# image (never reboots) and updates system Flatpaks, run daily by the system
+# timer. Homebrew is per-user (ADR 0002), so its timer is a systemd *user*
+# unit, enabled globally and gated on ~/.homebrew existing.
+COPY scripts/update-all /usr/libexec/fedora-mojo/update-all
+COPY conf/systemd/system/fedora-mojo-update.service conf/systemd/system/fedora-mojo-update.timer /usr/lib/systemd/system/
+COPY conf/systemd/user/fedora-mojo-brew-update.service conf/systemd/user/fedora-mojo-brew-update.timer /usr/lib/systemd/user/
+RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
+    systemctl enable fedora-mojo-update.timer; \
+    systemctl --global enable fedora-mojo-brew-update.timer

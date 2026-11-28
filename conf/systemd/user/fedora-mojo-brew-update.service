@@ -1,0 +1,8 @@
+[Unit]
+Description=Update this user's private Homebrew install
+ConditionPathExists=%h/.homebrew/bin/brew
+
+[Service]
+Type=oneshot
+ExecStart=%h/.homebrew/bin/brew update
+ExecStart=%h/.homebrew/bin/brew upgrade

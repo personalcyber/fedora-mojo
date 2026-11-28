@@ -189,6 +189,24 @@ check_recipe_syntax "install-apps"
 
 check_recipe_syntax "reset-system"
 
+check "update-all updater script present and executable" \
+  "test -x /usr/libexec/fedora-mojo/update-all"
+
+check "system update timer enabled" \
+  "systemctl is-enabled fedora-mojo-update.timer"
+
+check "Homebrew user update timer enabled globally" \
+  "systemctl --global is-enabled fedora-mojo-brew-update.timer"
+
+check "update units pass systemd-analyze verify" \
+  "systemd-analyze verify /usr/lib/systemd/system/fedora-mojo-update.service /usr/lib/systemd/system/fedora-mojo-update.timer"
+
+check "Homebrew update service is skipped silently when ~/.homebrew is absent" \
+  "grep -qx 'ConditionPathExists=%h/.homebrew/bin/brew' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "update timer catches up after sleep (Persistent=true)" \
+  "grep -qx 'Persistent=true' /usr/lib/systemd/system/fedora-mojo-update.timer"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."
   exit 1
