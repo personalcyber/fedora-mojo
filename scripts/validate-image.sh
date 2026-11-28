@@ -210,6 +210,15 @@ check "Homebrew update service is skipped silently when ~/.homebrew is absent" \
 check "update timer catches up after sleep (Persistent=true)" \
   "grep -qx 'Persistent=true' /usr/lib/systemd/system/fedora-mojo-update.timer"
 
+check "Homebrew user update is skipped (not failed) on metered connections" \
+  "grep -qx 'ExecCondition=/usr/libexec/fedora-mojo/update-all --unmetered-only' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "Homebrew user update runs at idle priority" \
+  "grep -qx 'CPUSchedulingPolicy=idle' /usr/lib/systemd/user/fedora-mojo-brew-update.service && grep -qx 'Nice=19' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "system update service has a start timeout (a hung run can't block future updates)" \
+  "grep -qx 'TimeoutStartSec=2h' /usr/lib/systemd/system/fedora-mojo-update.service"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."
   exit 1

@@ -9,13 +9,6 @@ set -uo pipefail
 unattended=0
 [ "${1:-}" = "--unattended" ] && unattended=1
 
-lock="${FEDORA_MOJO_UPDATE_LOCK:-/run/fedora-mojo-update.lock}"
-exec 9>"$lock"
-if ! flock -n 9; then
-    echo "update-all already running; exiting." >&2
-    exit 1
-fi
-
 # An unattended run must not burn a metered connection. Any trouble
 # detecting it (no nmcli, nmcli error) counts as "not metered".
 is_metered() {
@@ -27,6 +20,20 @@ is_metered() {
     done <<< "$out"
     return 1
 }
+
+# --unmetered-only: just the metered check, for the Homebrew user unit's
+# ExecCondition= (exit 0 = proceed, 1 = skip silently without failing).
+if [ "${1:-}" = "--unmetered-only" ]; then
+    is_metered && exit 1
+    exit 0
+fi
+
+lock="${FEDORA_MOJO_UPDATE_LOCK:-/run/fedora-mojo-update.lock}"
+exec 9>"$lock"
+if ! flock -n 9; then
+    echo "update-all already running; exiting." >&2
+    exit 1
+fi
 
 if [ "$unattended" -eq 1 ] && is_metered; then
     echo "Metered connection; skipping unattended update."

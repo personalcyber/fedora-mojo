@@ -92,5 +92,14 @@ expect "lock_held_exits: exit 1" rc_is 1
 expect "lock_held_exits: says already running" out_has "already running"
 expect "lock_held_exits: nothing ran" log_empty
 
+# unmetered_only_* : brew unit's ExecCondition (0 = go ahead, 1 = skip silently)
+new_env unmeteredok; run_script --unmetered-only
+expect "unmetered_only_ok: exit 0" rc_is 0
+expect "unmetered_only_ok: updates not run" log_empty
+
+new_env unmeteredmetered; STUB_NMCLI_OUT='GENERAL.METERED:yes' run_script --unmetered-only
+expect "unmetered_only_metered: exit 1" rc_is 1
+expect "unmetered_only_metered: updates not run" log_empty
+
 if [ "$failures" -gt 0 ]; then echo "$failures test(s) failed."; exit 1; fi
 echo "All tests passed."

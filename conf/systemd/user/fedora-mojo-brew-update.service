@@ -4,5 +4,12 @@ ConditionPathExists=%h/.homebrew/bin/brew
 
 [Service]
 Type=oneshot
+# Skip (not fail) on a metered connection.
+ExecCondition=/usr/libexec/fedora-mojo/update-all --unmetered-only
+# Brew builds from source here (ADR 0002): stay out of the user's way.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+TimeoutStartSec=4h
 ExecStart=%h/.homebrew/bin/brew update
 ExecStart=%h/.homebrew/bin/brew upgrade
