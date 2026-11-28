@@ -59,6 +59,9 @@ check "dracut hostonly=no in effect (shipped initramfs is generic, not tied to t
 
 check_recipe_syntax "update"
 
+check "ujust update runs the all-in-one updater" \
+  "just --justfile /usr/share/fedora-mojo/justfile --show update | grep -q '/usr/libexec/fedora-mojo/update-all'"
+
 check "FreeIPA client package present" \
   "rpm -q freeipa-client"
 
@@ -188,6 +191,33 @@ check "ArtCraft desktop entries + icons staged for install-apps" \
 check_recipe_syntax "install-apps"
 
 check_recipe_syntax "reset-system"
+
+check "update-all updater script present and executable" \
+  "test -x /usr/libexec/fedora-mojo/update-all"
+
+check "system update timer enabled" \
+  "systemctl is-enabled fedora-mojo-update.timer"
+
+check "Homebrew user update timer enabled globally" \
+  "systemctl --global is-enabled fedora-mojo-brew-update.timer"
+
+check "update units pass systemd-analyze verify" \
+  "systemd-analyze verify /usr/lib/systemd/system/fedora-mojo-update.service /usr/lib/systemd/system/fedora-mojo-update.timer"
+
+check "Homebrew update service is skipped silently when ~/.homebrew is absent" \
+  "grep -qx 'ConditionPathExists=%h/.homebrew/bin/brew' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "update timer catches up after sleep (Persistent=true)" \
+  "grep -qx 'Persistent=true' /usr/lib/systemd/system/fedora-mojo-update.timer"
+
+check "Homebrew user update is skipped (not failed) on metered connections" \
+  "grep -qx 'ExecCondition=/usr/libexec/fedora-mojo/update-all --unmetered-only' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "Homebrew user update runs at idle priority" \
+  "grep -qx 'CPUSchedulingPolicy=idle' /usr/lib/systemd/user/fedora-mojo-brew-update.service && grep -qx 'Nice=19' /usr/lib/systemd/user/fedora-mojo-brew-update.service"
+
+check "system update service has a start timeout (a hung run can't block future updates)" \
+  "grep -qx 'TimeoutStartSec=2h' /usr/lib/systemd/system/fedora-mojo-update.service"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."

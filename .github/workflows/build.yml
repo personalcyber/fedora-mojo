@@ -17,6 +17,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test updater script
+        run: ./scripts/test-update-all.sh
+
       - name: Build image
         run: podman build -t fedora-mojo:ci -f Containerfile .
 

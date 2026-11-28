@@ -1,0 +1,12 @@
+[Unit]
+Description=Stage the next Fedora Mojo image and update system Flatpaks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/fedora-mojo/update-all --unattended
+# A stalled download must not hold the lock forever and block every later update.
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

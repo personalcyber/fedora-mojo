@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# fedora-mojo all-in-one updater: stages the next boot image and updates
+# system Flatpaks. Run daily by fedora-mojo-update.timer (--unattended)
+# and on demand by `ujust update`. Never reboots: the staged image takes
+# effect on the next reboot. Homebrew is per-user and handled by the
+# user timer instead.
+set -uo pipefail
+
+unattended=0
+[ "${1:-}" = "--unattended" ] && unattended=1
+
+# An unattended run must not burn a metered connection. Any trouble
+# detecting it (no nmcli, nmcli error) counts as "not metered".
+is_metered() {
+    command -v nmcli >/dev/null 2>&1 || return 1
+    local out
+    out="$(nmcli -t -f GENERAL.METERED device show 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        case "$line" in GENERAL.METERED:yes*) return 0 ;; esac
+    done <<< "$out"
+    return 1
+}
+
+# --unmetered-only: just the metered check, for the Homebrew user unit's
+# ExecCondition= (exit 0 = proceed, 1 = skip silently without failing).
+if [ "${1:-}" = "--unmetered-only" ]; then
+    is_metered && exit 1
+    exit 0
+fi
+
+lock="${FEDORA_MOJO_UPDATE_LOCK:-/run/fedora-mojo-update.lock}"
+exec 9>"$lock"
+if ! flock -n 9; then
+    echo "update-all already running; exiting." >&2
+    exit 1
+fi
+
+if [ "$unattended" -eq 1 ] && is_metered; then
+    echo "Metered connection; skipping unattended update."
+    exit 0
+fi
+
+failed=0
+run_step() {
+    local label="$1"; shift
+    echo "==> $label"
+    if ! "$@"; then
+        echo "FAILED: $label" >&2
+        failed=1
+    fi
+}
+
+run_step "bootc upgrade" bootc upgrade
+run_step "flatpak update" flatpak update --system -y --noninteractive
+run_step "flatpak uninstall --unused" flatpak uninstall --system --unused -y --noninteractive
+
+exit "$failed"
