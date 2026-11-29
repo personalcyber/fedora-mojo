@@ -130,7 +130,7 @@ re-verifies the image on every change before it's published.
   available recipe (`update`, `rollback`, `toggle-updates`, `brew-setup`,
   `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
   `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
-  `clean-system`, `admin-group`, ...). Bare `ujust` lists them too, and extra
+  `clean-system`, `admin-group`, `toggle-tpm2`, ...). Bare `ujust` lists them too, and extra
   recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and

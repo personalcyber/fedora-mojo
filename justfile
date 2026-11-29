@@ -383,3 +383,60 @@ admin-group *args:
     chmod 0644 "$rules"
     echo "Group '$group' now has sudo and polkit administrator rights on this machine."
     echo "Members may need to log out and back in for group membership to refresh."
+
+# Toggle TPM2 auto-unlock of this machine's LUKS-encrypted disk(s): the
+# disk unlocks at boot without a passphrase when the TPM sees the same
+# Secure Boot state (PCR 7). Your passphrase keeps working as a fallback.
+# Per-machine (needs a TPM2 chip and an existing LUKS passphrase); applies
+# on next reboot. Run again to turn it off. See
+# docs/adr/0003-opt-in-tpm2-luks-auto-unlock.md for the trade-off.
+toggle-tpm2:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$0" "$@"
+    fi
+    KARG=rd.luks.options=tpm2-device=auto
+    if [ ! -e /dev/tpmrm0 ] && [ ! -e /dev/tpm0 ]; then
+        echo "No TPM2 device found on this machine." >&2
+        exit 1
+    fi
+    mapfile -t devices < <(lsblk -rnpo NAME,FSTYPE | awk '$2=="crypto_LUKS"{print $1}')
+    if [ ${#devices[@]} -eq 0 ]; then
+        echo "No LUKS-encrypted disks found; nothing to do." >&2
+        exit 1
+    fi
+    enrolled() { cryptsetup luksDump "$1" | grep -q 'systemd-tpm2'; }
+    # State is "on" if any LUKS device already has a TPM2 token.
+    on=0
+    for dev in "${devices[@]}"; do
+        if enrolled "$dev"; then on=1; fi
+    done
+    if [ "$on" = 1 ]; then
+        read -rp "TPM2 auto-unlock is ON. Turn it off? [y/N] " answer
+        case "$answer" in [yY]*) ;; *) echo "Cancelled."; exit 0 ;; esac
+        for dev in "${devices[@]}"; do
+            if enrolled "$dev"; then
+                echo "==> Removing TPM2 key from $dev..."
+                systemd-cryptenroll --wipe-slot=tpm2 "$dev"
+            fi
+        done
+        rpm-ostree kargs --delete-if-present="$KARG"
+        rpm-ostree initramfs --disable || true
+        echo "TPM2 auto-unlock disabled. Reboot to finish; you'll be asked for your passphrase again."
+        exit 0
+    fi
+    if ! mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot enabled'; then
+        echo "Warning: Secure Boot is not enabled. TPM2 auto-unlock then protects far less" >&2
+        echo "(PCR 7 no longer proves the boot chain is untampered)." >&2
+    fi
+    read -rp "Turn TPM2 auto-unlock ON for ${devices[*]}? You will be asked for an existing disk passphrase. [y/N] " answer
+    case "$answer" in [yY]*) ;; *) echo "Cancelled."; exit 0 ;; esac
+    for dev in "${devices[@]}"; do
+        echo "==> Enrolling TPM2 key on $dev..."
+        systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$dev"
+    done
+    rpm-ostree kargs --append-if-missing="$KARG"
+    rpm-ostree initramfs --enable
+    echo "TPM2 auto-unlock enabled. Reboot to finish; run this recipe again to turn it off."
+    echo "If the disk ever asks for the passphrase after a firmware or Secure Boot change, just enter it."
