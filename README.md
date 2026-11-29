@@ -127,8 +127,11 @@ re-verifies the image on every change before it's published.
   [`justfile`](justfile)) around the above operations, so end users
   never need to know the underlying `bootc`/`systemctl`/`git`
   commands. Run `ujust --list` on a deployed machine to see every
-  available recipe (`update`, `brew-setup`, `chromebook-keyboard`,
-  `tailscale-up`, `tailscale-down`).
+  available recipe (`update`, `rollback`, `toggle-updates`, `brew-setup`,
+  `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
+  `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
+  `clean-system`, ...). Bare `ujust` lists them too, and extra
+  recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and
   updates system Flatpaks; `ujust update` runs the same updater on

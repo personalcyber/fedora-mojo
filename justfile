@@ -1,9 +1,25 @@
 # fedora-mojo ujust recipes
 
+# Optional per-machine/fleet overrides and extra recipes; silently
+# skipped when the file doesn't exist.
+import? '/etc/fedora-mojo/60-custom.just'
+
+# Must stay the first recipe: bare `ujust` runs the first recipe, which
+# would otherwise be `update`.
+_default:
+    @ujust --list
+
 # Update everything now: stage the latest image (applies on next reboot)
 # and update system Flatpaks. The same updater runs daily via a timer;
 # Homebrew is updated by a per-user timer (or `brew upgrade` yourself).
 update:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if systemctl is-active --quiet fedora-mojo-update.service; then
+        echo "An automatic update is already running; follow it with:" >&2
+        echo "  journalctl -fexu fedora-mojo-update.service" >&2
+        exit 1
+    fi
     sudo /usr/libexec/fedora-mojo/update-all
 
 # Bootstrap a private Homebrew install for members of the "brew" group
@@ -215,3 +231,85 @@ hibernate-setup *args:
     echo "Done. Reboot, then test with: systemctl hibernate"
     echo "Optional: close-lid suspend-then-hibernate via a logind drop-in"
     echo "  (HandleLidSwitch=suspend-then-hibernate)."
+
+# Roll back to the previous image (applies on next reboot)
+rollback:
+    sudo bootc rollback
+    @echo "Rolled back. Reboot to boot the previous image."
+
+# Turn the daily automatic update timer on or off
+toggle-updates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if systemctl is-enabled -q fedora-mojo-update.timer; then
+        sudo systemctl disable --now fedora-mojo-update.timer
+        echo "Automatic updates disabled."
+    else
+        sudo systemctl enable --now fedora-mojo-update.timer
+        echo "Automatic updates enabled."
+    fi
+
+# Reboot into this machine's BIOS/UEFI setup screen
+bios:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -d /sys/firmware/efi ]; then
+        echo "Rebooting to legacy BIOS from the OS is not supported." >&2
+        exit 1
+    fi
+    read -rp "Reboot into firmware setup now? [y/N] " answer
+    case "$answer" in
+        [yY]*) systemctl reboot --firmware-setup ;;
+        *) echo "Cancelled." ;;
+    esac
+
+# Show firmware/board details
+bios-info:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sudo bash -c '
+    echo "Manufacturer: $(dmidecode -s baseboard-manufacturer)"
+    echo "Product Name: $(dmidecode -s baseboard-product-name)"
+    echo "Version:      $(dmidecode -s bios-version)"
+    echo "Release Date: $(dmidecode -s bios-release-date)"
+    '
+
+# Show all log messages from this boot
+logs-this-boot:
+    sudo journalctl --no-hostname -b 0
+
+# Show all log messages from the previous boot
+logs-last-boot:
+    sudo journalctl --no-hostname -b -1
+
+# List files in /etc that differ from the image defaults in /usr/etc
+check-local-overrides:
+    #!/usr/bin/env bash
+    diff -qr --suppress-common-lines \
+        --exclude 'passwd*' --exclude 'group*' --exclude 'shadow*' \
+        --exclude 'gshadow*' --exclude 'subuid*' --exclude 'subgid*' \
+        --exclude machine-id --exclude adjtime --exclude fstab \
+        --exclude system-connections --exclude 'ssh_host*' \
+        --exclude cmdline --exclude crypttab --exclude hostname \
+        --exclude localtime --exclude 'locale*' --exclude '*lock' \
+        --exclude '*LOCK' --exclude .updated --exclude 'vconsole*' \
+        --exclude 00-keyboard.conf --exclude grub --exclude 'system.control*' \
+        --exclude default.target \
+        /usr/etc /etc 2>/dev/null \
+        | sed -e '/Binary files /d' -e '/Common subdirectories/d' || true
+
+# Free disk space: unused Flatpaks, old ostree data, Podman images, and
+# your private Homebrew cache (if you have one)
+clean-system:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    read -rp "Also prune ALL Podman images and volumes? [y/N] " answer
+    case "$answer" in
+        [yY]*) podman image prune -af; podman volume prune -f ;;
+    esac
+    flatpak uninstall --unused -y
+    sudo rpm-ostree cleanup -bm
+    if [ -x "$HOME/.homebrew/bin/brew" ]; then
+        "$HOME/.homebrew/bin/brew" autoremove
+        "$HOME/.homebrew/bin/brew" cleanup
+    fi
