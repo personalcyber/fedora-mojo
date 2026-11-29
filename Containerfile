@@ -234,6 +234,12 @@ RUN chmod +x /usr/bin/ujust
 # unit, enabled globally and gated on ~/.homebrew existing.
 COPY scripts/update-all /usr/libexec/fedora-mojo/update-all
 COPY conf/systemd/system/fedora-mojo-update.service conf/systemd/system/fedora-mojo-update.timer /usr/lib/systemd/system/
+# ArtCraft office apps are installed during machine/first-user setup by
+# `ujust install-artcraft-office`, not at image build: FlatPark apps use Flatpak
+# extra-data, whose apply_extra step needs a bubblewrap sandbox that an
+# unprivileged image build lacks.
+COPY scripts/install-artcraft-office /usr/libexec/fedora-mojo/install-artcraft-office
+RUN chmod 0755 /usr/libexec/fedora-mojo/install-artcraft-office
 COPY conf/systemd/user/fedora-mojo-brew-update.service conf/systemd/user/fedora-mojo-brew-update.timer /usr/lib/systemd/user/
 RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
     systemctl enable fedora-mojo-update.timer; \

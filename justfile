@@ -74,6 +74,19 @@ chromebook-keyboard:
     fi
     echo "Log out and back in for the change to take effect."
 
+# Install the ArtCraft office apps (WordCraft, GridCraft, DeckCraft, PdfCraft)
+# system-wide from the FlatPark remote, commit-pinned and verified. Run once
+# when setting up a machine/first user; needs network and sudo. (They are not
+# baked into the image: their Flatpak extra-data step can't run in an image
+# build.)
+install-artcraft-office:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo /usr/libexec/fedora-mojo/install-artcraft-office
+    fi
+    exec /usr/libexec/fedora-mojo/install-artcraft-office
+
 # Factory-reset this machine's shared environment: deletes local
 # (non-FreeIPA) user accounts, Flatpaks installed beyond the image
 # baseline, every user's private Homebrew install, and this machine's

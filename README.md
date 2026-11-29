@@ -65,7 +65,10 @@ re-verifies the image on every change before it's published.
   PdfCraft, ...) is available from the
   [FlatPark](https://flatpark.org/collections/artcraft/) Flatpak
   repository, which is configured system-wide so the apps install
-  straight from the software store. Nothing from ArtCraft is preinstalled.
+  straight from the software store. Nothing from ArtCraft is preinstalled;
+  `ujust install-artcraft-office` installs the office apps (WordCraft,
+  GridCraft, DeckCraft, PdfCraft) system-wide as commit-pinned
+  Flatpaks during machine setup.
 - **Flatpak app management**: the Flathub and FlatPark remotes are
   configured system-wide, and **Flatseal** is installed so users can inspect and
   adjust individual Flatpak apps' sandbox permissions without the CLI.
@@ -279,7 +282,8 @@ On first boot:
 3. Run `ujust --list` to see the available recipes, and apply whichever
    are relevant to that machine — e.g. `ujust chromebook-keyboard` on
    repurposed Chromebook hardware, `ujust tailscale-up` to join your
-   tailnet.
+   tailnet. `ujust install-artcraft-office` installs the ArtCraft
+   office apps (needs network and sudo).
 
 ### 5. Ongoing updates
 
