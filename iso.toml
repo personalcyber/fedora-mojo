@@ -1,0 +1,16 @@
+# bootc-image-builder config for scripts/build-iso.sh. Safe to commit: it
+# holds no credentials.
+#
+# The installer asks whoever is installing the machine to create the
+# first local user (and set its password) on the installer's own screens,
+# so no account or secret is baked into the ISO. Local accounts are a
+# first-class login on this image; enrolling into FreeIPA afterwards
+# (`ipa-client-install`) is optional and adds to them rather than
+# replacing them.
+#
+# Do NOT add a [[customizations.user]] section here: it can't be combined
+# with the installer's own user screen, and it would bake a credential
+# into an ISO that gets copied around.
+
+[customizations.installer.modules]
+enable = ["org.fedoraproject.Anaconda.Modules.Users"]
