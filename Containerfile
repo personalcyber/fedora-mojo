@@ -44,7 +44,7 @@ FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 LABEL org.opencontainers.image.title="fedora-mojo" \
       org.opencontainers.image.description="Custom Fedora Atomic build with FreeIPA"
 
-RUN dnf install -y just dmidecode freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
+RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
 
 # Brand the boot splash: a script-based Plymouth theme showing the
 # Fedora Mojo spark mark (pulsing) and wordmark, set as the default and

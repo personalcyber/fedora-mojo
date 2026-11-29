@@ -1,0 +1,5 @@
+# TPM2 LUKS auto-unlock is opt-in, per machine, bound to PCR 7
+
+`ujust toggle-tpm2` enrolls a TPM2 key into the machine's LUKS volume(s) with `systemd-cryptenroll --tpm2-pcrs=7` and adds `rd.luks.options=tpm2-device=auto`, so the disk unlocks at boot without typing a passphrase. We ship it as an explicit per-machine toggle rather than a default because it trades some protection for convenience: anyone who can boot the machine reaches the login screen (FreeIPA/local login still applies) without the disk passphrase, and on a machine with Secure Boot off PCR 7 proves little. It binds to PCR 7 (Secure Boot state) only, not PCR 0/2/4, so firmware and image updates don't invalidate the key; the passphrase slot is never removed and remains the fallback. Disabling wipes only the TPM2 slot.
+
+Considered and rejected: enabling it image-wide by default (wrong for a shared fleet whose machines may be unencrypted or lack a TPM), and binding to more PCRs (would force re-enrollment after routine firmware/bootloader updates).
