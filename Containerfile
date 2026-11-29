@@ -152,6 +152,15 @@ RUN set -eu; \
     dnf config-manager disable rpmfusion-free rpmfusion-free-updates rpmfusion-nonfree rpmfusion-nonfree-updates; \
     dnf clean all
 
+# FlatPark (https://flatpark.org/docs/users/setup/) repo file, shipped with the
+# image (it embeds FlatPark's signing key; re-fetch it from
+# https://dl.flatpark.org/flatpark.flatpakrepo if they rotate the key). A boot
+# service adds the remote on machines that were installed before it existed,
+# since /var/lib/flatpak is not rewritten by `bootc upgrade`.
+COPY conf/flatpak/flatpark.flatpakrepo /usr/share/fedora-mojo/flatpark.flatpakrepo
+COPY conf/systemd/system/fedora-mojo-flatpak-remotes.service /usr/lib/systemd/system/
+RUN systemctl enable fedora-mojo-flatpak-remotes.service
+
 # Gear Lever (AppImage desktop integration) and Flatseal (per-app Flatpak
 # permission management), both only officially distributed via Flathub. The
 # FlatPark remote (signed) is added alongside Flathub so ArtCraft apps
@@ -185,7 +194,7 @@ RUN set -eu; \
 # RPM Fusion is.
 RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
-    flatpak remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo; \
+    flatpak remote-add --if-not-exists flatpark /usr/share/fedora-mojo/flatpark.flatpakrepo; \
     flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
     flatpak update -y --system --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
