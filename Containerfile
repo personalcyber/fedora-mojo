@@ -154,8 +154,9 @@ RUN set -eu; \
 
 # Gear Lever (AppImage desktop integration) and Flatseal (per-app Flatpak
 # permission management), both only officially distributed via Flathub. The
-# FlatPark remote (signed) is also added here for the ArtCraft apps, but those
-# are installed at first boot, not here: see the ArtCraft block below.
+# FlatPark remote (signed) is added alongside Flathub so ArtCraft apps
+# (https://flatpark.org/collections/artcraft/) can be installed from the
+# software store; none are preinstalled.
 # Pinned to specific commits (captured via `flatpak remote-info`), same as
 # every other external fetch in this file — `flatpak update --commit=` is
 # the verified way to pin, since `flatpak install <ref> <commit>` rejects a
@@ -233,14 +234,6 @@ RUN chmod +x /usr/bin/ujust
 # unit, enabled globally and gated on ~/.homebrew existing.
 COPY scripts/update-all /usr/libexec/fedora-mojo/update-all
 COPY conf/systemd/system/fedora-mojo-update.service conf/systemd/system/fedora-mojo-update.timer /usr/lib/systemd/system/
-# ArtCraft apps (WordCraft, GridCraft, DeckCraft, PdfCraft + ArtCraft Studio)
-# come from FlatPark and use Flatpak extra-data, whose apply_extra needs a
-# bubblewrap sandbox unavailable in an unprivileged image build. They are
-# therefore installed once at first boot, commit-pinned and verified.
-COPY scripts/install-artcraft-flatpaks /usr/libexec/fedora-mojo/install-artcraft-flatpaks
-COPY conf/systemd/system/fedora-mojo-artcraft-flatpaks.service /usr/lib/systemd/system/
-RUN chmod 0755 /usr/libexec/fedora-mojo/install-artcraft-flatpaks; \
-    systemctl enable fedora-mojo-artcraft-flatpaks.service
 COPY conf/systemd/user/fedora-mojo-brew-update.service conf/systemd/user/fedora-mojo-brew-update.timer /usr/lib/systemd/user/
 RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
     systemctl enable fedora-mojo-update.timer; \

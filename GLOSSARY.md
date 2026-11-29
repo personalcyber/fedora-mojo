@@ -5,7 +5,7 @@ A custom Fedora Atomic (bootc) desktop image, built on Fedora COSMIC Atomic, for
 ## Language
 
 **ArtCraft**:
-A suite of open-source, Rust-based creative and office applications (e.g. WordCraft, GridCraft, DeckCraft, PdfCraft, PhotoCraft, VectorCraft, FilmCraft), distributed as native Linux apps and delivered on this image as system Flatpaks from the FlatPark remote.
+A suite of open-source, Rust-based creative and office applications (e.g. WordCraft, GridCraft, DeckCraft, PdfCraft, PhotoCraft, VectorCraft, FilmCraft), distributed as native Linux apps and installable from the FlatPark Flatpak remote, which this image preconfigures (no ArtCraft app is preinstalled).
 _Avoid_: Askcraft (dictation typo)
 
 **Brew group**:

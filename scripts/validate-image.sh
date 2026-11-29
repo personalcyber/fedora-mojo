@@ -141,15 +141,6 @@ check "FlatPark remote explicitly configured" \
 check "No unexpected flatpak refs beyond the pinned/known set" \
   "expected=\$(printf '%s\n' com.github.tchx84.Flatseal/x86_64/stable it.mijorus.gearlever/x86_64/stable org.freedesktop.Platform.GL.default/x86_64/25.08 org.freedesktop.Platform.GL.default/x86_64/25.08-extra org.freedesktop.Platform.VAAPI.Intel/x86_64/25.08 org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra org.gnome.Platform/x86_64/50 | sort); [ \"\$(flatpak list --system --columns=ref | sort)\" = \"\$expected\" ]"
 
-check "ArtCraft first-boot installer present and executable" \
-  "test -x /usr/libexec/fedora-mojo/install-artcraft-flatpaks"
-
-check "ArtCraft first-boot install service enabled" \
-  "systemctl is-enabled fedora-mojo-artcraft-flatpaks.service"
-
-check "ArtCraft installer pins every ref to a commit" \
-  "[ \"\$(grep -c '^  \"[a-zA-Z.]*[^|]*|[0-9a-f]\\{64\\}\"\$' /usr/libexec/fedora-mojo/install-artcraft-flatpaks)\" -eq 11 ]"
-
 check "Flatseal present" \
   "flatpak list --system --columns=application | grep -qx com.github.tchx84.Flatseal"
 

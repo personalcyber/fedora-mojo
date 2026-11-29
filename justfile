@@ -116,7 +116,7 @@ reset-system:
     done < <(getent -s files passwd)
 
     echo "==> Removing Flatpaks installed beyond the image baseline..."
-    baseline_apps=$'com.github.tchx84.Flatseal\nit.mijorus.gearlever\nai.storyteller.wordcraft\nai.storyteller.gridcraft\nai.storyteller.deckcraft\nai.storyteller.pdfcraft\nai.artcraft.app'
+    baseline_apps=$'com.github.tchx84.Flatseal\nit.mijorus.gearlever'
     for app in $(flatpak list --system --columns=application); do
         if ! grep -qxF "$app" <<< "$baseline_apps"; then
             echo "  removing $app"
