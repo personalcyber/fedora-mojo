@@ -111,18 +111,6 @@ check "intel-media-driver (iHD) present" \
 check "libva-intel-driver (legacy i965) present" \
   "rpm -q libva-intel-driver"
 
-check "WordCraft AppImage present" \
-  "test -x /usr/share/artcraft/wordcraft.AppImage"
-
-check "GridCraft AppImage present" \
-  "test -x /usr/share/artcraft/gridcraft.AppImage"
-
-check "DeckCraft AppImage present" \
-  "test -x /usr/share/artcraft/deckcraft.AppImage"
-
-check "PdfCraft AppImage present" \
-  "test -x /usr/share/artcraft/pdfcraft.AppImage"
-
 check "Gear Lever present" \
   "flatpak list --system --columns=application | grep -qx it.mijorus.gearlever"
 
@@ -146,6 +134,9 @@ check "org.freedesktop.Platform.codecs-extra//25.08-extra pinned to the expected
 
 check "Flathub remote explicitly configured" \
   "flatpak remotes --system --columns=name | grep -qx flathub"
+
+check "FlatPark remote explicitly configured" \
+  "flatpak remotes --system --columns=name | grep -qx flatpark"
 
 check "No unexpected flatpak refs beyond the pinned/known set" \
   "expected=\$(printf '%s\n' com.github.tchx84.Flatseal/x86_64/stable it.mijorus.gearlever/x86_64/stable org.freedesktop.Platform.GL.default/x86_64/25.08 org.freedesktop.Platform.GL.default/x86_64/25.08-extra org.freedesktop.Platform.VAAPI.Intel/x86_64/25.08 org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra org.gnome.Platform/x86_64/50 | sort); [ \"\$(flatpak list --system --columns=ref | sort)\" = \"\$expected\" ]"
@@ -180,15 +171,6 @@ check "tailscaled service enabled but not started" \
 check_recipe_syntax "tailscale-up"
 
 check_recipe_syntax "tailscale-down"
-
-check "ArtCraft desktop entries + icons staged for install-apps" \
-  "for a in wordcraft gridcraft deckcraft pdfcraft; do \
-     test -f /usr/share/artcraft/desktop/ai.storyteller.\$a.desktop && \
-     test -f /usr/share/icons/hicolor/256x256/apps/ai.storyteller.\$a.png && \
-     grep -q \"^Exec=/usr/share/artcraft/\$a.AppImage\" /usr/share/artcraft/desktop/ai.storyteller.\$a.desktop; \
-   done"
-
-check_recipe_syntax "install-apps"
 
 check_recipe_syntax "reset-system"
 

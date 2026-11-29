@@ -74,26 +74,6 @@ chromebook-keyboard:
     fi
     echo "Log out and back in for the change to take effect."
 
-# Add the bundled ArtCraft office apps (WordCraft, GridCraft, DeckCraft,
-# PdfCraft) to your application menu. The AppImages themselves are always
-# present at /usr/share/artcraft -- this just opts your own menu in, so
-# the apps don't clutter every user's launcher unconditionally.
-install-apps:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p "$HOME/.local/share/applications"
-    shopt -s nullglob
-    staged=(/usr/share/artcraft/desktop/*.desktop)
-    if [ ${#staged[@]} -eq 0 ]; then
-        echo "No ArtCraft apps are staged on this image." >&2
-        exit 1
-    fi
-    for f in "${staged[@]}"; do
-        cp "$f" "$HOME/.local/share/applications/"
-        echo "Installed: $(basename "$f" .desktop)"
-    done
-    echo "ArtCraft apps added to your application menu."
-
 # Factory-reset this machine's shared environment: deletes local
 # (non-FreeIPA) user accounts, Flatpaks installed beyond the image
 # baseline, every user's private Homebrew install, and this machine's

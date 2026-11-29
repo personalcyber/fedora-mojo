@@ -152,54 +152,11 @@ RUN set -eu; \
     dnf config-manager disable rpmfusion-free rpmfusion-free-updates rpmfusion-nonfree rpmfusion-nonfree-updates; \
     dnf clean all
 
-# ArtCraft office apps (AppImage), downloaded and checksum-verified against
-# the sha256 captured directly from getartcraft.com/apps at commit time.
-#
-# The four downloads are independent and run concurrently (each to its
-# own file, no shared state) rather than one after another; `wait "$pid"`
-# per PID (not a single bare `wait`) is deliberate, since bash's bare
-# `wait` doesn't propagate failure for `set -e` the way a per-PID wait
-# does -- a failed download must still fail the build, same as before.
-# Checksum verification stays per-file and unconditional either way.
-RUN set -eu; \
-    mkdir -p /usr/share/artcraft; \
-    curl -fsSL -o /usr/share/artcraft/wordcraft.AppImage https://github.com/storytold/wordcraft/releases/download/v0.19.1/wordcraft-0.19.1-linux-x86_64.AppImage & pid1=$!; \
-    curl -fsSL -o /usr/share/artcraft/gridcraft.AppImage https://github.com/storytold/gridcraft/releases/download/v0.19.1/gridcraft-0.19.1-linux-x86_64.AppImage & pid2=$!; \
-    curl -fsSL -o /usr/share/artcraft/deckcraft.AppImage https://github.com/storytold/deckcraft/releases/download/v0.19.1/deckcraft-0.19.1-linux-x86_64.AppImage & pid3=$!; \
-    curl -fsSL -o /usr/share/artcraft/pdfcraft.AppImage https://github.com/storytold/pdfcraft/releases/download/v0.22.0/pdfcraft-0.22.0-linux-x86_64.AppImage & pid4=$!; \
-    wait "$pid1"; wait "$pid2"; wait "$pid3"; wait "$pid4"; \
-    echo '10176ffa8b8b4e0d298516c656b201959bb8280444f059d7b8838b6a691590de  /usr/share/artcraft/wordcraft.AppImage' | sha256sum -c -; \
-    echo '5b1ce10ad6c7a2d389249dfd259010014a85fce1aa42c627fc4cda571671e221  /usr/share/artcraft/gridcraft.AppImage' | sha256sum -c -; \
-    echo '8295d0fb795bbd0c7ab8ae97cdf0993e1e6cf14d90aac35aab78b816dcdaa2fe  /usr/share/artcraft/deckcraft.AppImage' | sha256sum -c -; \
-    echo '771f61b07aaf8cc17e73cb1f93fbe88526f27b0aa82ff32d0710e2c375f49248  /usr/share/artcraft/pdfcraft.AppImage' | sha256sum -c -; \
-    chmod +x /usr/share/artcraft/*.AppImage
-
-# Stage (but don't yet expose) a desktop entry + icon per ArtCraft app,
-# pulled straight out of each AppImage's own bundled metadata rather than
-# hand-written here, so name/icon/MIME associations stay in sync with
-# upstream. Staged under /usr/share/artcraft/desktop instead of
-# /usr/share/applications so the apps don't appear in every user's menu
-# unconditionally -- `ujust install-apps` (justfile) is what actually
-# opts a user's own menu into them, matching this fleet's
-# install-on-request model for ArtCraft rather than baking it in for
-# everyone.
-RUN set -eu; \
-    mkdir -p /usr/share/artcraft/desktop /usr/share/icons/hicolor/256x256/apps; \
-    for app in wordcraft gridcraft deckcraft pdfcraft; do \
-        id="ai.storyteller.$app"; \
-        workdir="$(mktemp -d)"; \
-        ( cd "$workdir" && "/usr/share/artcraft/$app.AppImage" --appimage-extract "$id"'*' > /dev/null ); \
-        test -f "$workdir/squashfs-root/$id.desktop"; \
-        test -f "$workdir/squashfs-root/$id.png"; \
-        sed -E "s#^(Exec|TryExec)=$app#\\1=/usr/share/artcraft/$app.AppImage#" \
-            "$workdir/squashfs-root/$id.desktop" > "/usr/share/artcraft/desktop/$id.desktop"; \
-        cp "$workdir/squashfs-root/$id.png" "/usr/share/icons/hicolor/256x256/apps/$id.png"; \
-        rm -rf "$workdir"; \
-    done; \
-    gtk-update-icon-cache /usr/share/icons/hicolor >/dev/null 2>&1 || true
-
 # Gear Lever (AppImage desktop integration) and Flatseal (per-app Flatpak
-# permission management), both only officially distributed via Flathub.
+# permission management), both only officially distributed via Flathub. The
+# FlatPark remote (signed) is added alongside Flathub so ArtCraft apps
+# (https://flatpark.org/collections/artcraft/) can be installed from the
+# software store; none are preinstalled.
 # Pinned to specific commits (captured via `flatpak remote-info`), same as
 # every other external fetch in this file — `flatpak update --commit=` is
 # the verified way to pin, since `flatpak install <ref> <commit>` rejects a
@@ -221,13 +178,14 @@ RUN set -eu; \
 # commit doesn't match, `set -eu` fails the whole build rather than
 # silently shipping an unverified version.
 #
-# The flathub remote is deliberately left enabled afterward, unlike
+# The flathub and flatpark remotes are deliberately left enabled afterward, unlike
 # RPM Fusion: this repo's own spec calls for Flathub to be a persistent,
 # explicitly-configured remote available to end users (that's the whole
 # point of this ticket), not a one-time build-time-only source the way
 # RPM Fusion is.
 RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
+    flatpak remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo; \
     flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
     flatpak update -y --system --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \

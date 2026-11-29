@@ -62,11 +62,12 @@ re-verifies the image on every change before it's published.
   theme layout are configured through COSMIC Settings rather than
   image-shipped recipes.
 - **ArtCraft** office/creative suite (WordCraft, GridCraft, DeckCraft,
-  PdfCraft) installed as checksum-verified AppImages under
-  `/usr/share/artcraft/`, with **Gear Lever** (via Flatpak) to give
-  users a GUI for integrating and managing AppImages on the desktop.
-- **Flatpak app management**: the Flathub remote is configured
-  system-wide, and **Flatseal** is installed so users can inspect and
+  PdfCraft, ...) is available from the
+  [FlatPark](https://flatpark.org/collections/artcraft/) Flatpak
+  repository, which is configured system-wide so the apps install
+  straight from the software store. Nothing from ArtCraft is preinstalled.
+- **Flatpak app management**: the Flathub and FlatPark remotes are
+  configured system-wide, and **Flatseal** is installed so users can inspect and
   adjust individual Flatpak apps' sandbox permissions without the CLI.
 - **LibreOffice and Thunderbird are explicitly excluded** (not present
   on this Atomic base by default, but removed defensively in case a
@@ -321,7 +322,7 @@ If you fork this for your own deployment:
   the Containerfile are tied to this Fedora release; bumping the base
   image to a new Fedora version means re-pinning those checksums too.
 - Every other pinned commit/checksum in the Containerfile (Homebrew,
-  alsa-ucm-conf-cros, the ArtCraft AppImages, the Flatpak refs, the
+  alsa-ucm-conf-cros, the Flatpak refs, the
   Firefox Policy Generator and its pip dependencies) can be bumped
   independently — re-run `./scripts/validate-image.sh` after any such
   change to confirm nothing broke.
