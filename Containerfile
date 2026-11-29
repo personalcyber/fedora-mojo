@@ -250,3 +250,11 @@ RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
 # arguments are per-machine and are set up on request by
 # `ujust hibernate-setup`, not baked in here.
 COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf
+
+# Default root filesystem for `bootc install` and bootc-image-builder. The
+# fedora-ostree-desktops base doesn't ship one (unlike fedora-bootc), so
+# without this the ISO build fails with "no default root filesystem type
+# specified in container".
+RUN mkdir -p /usr/lib/bootc/install && \
+    printf '[install.filesystem.root]\ntype = "xfs"\n' \
+      > /usr/lib/bootc/install/00-fedora-mojo.toml
