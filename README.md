@@ -137,6 +137,21 @@ re-verifies the image on every change before it's published.
   mark and wordmark from early boot, so machines running this image
   are clearly identifiable as Fedora Mojo rather than stock Fedora.
 
+### Power management (hibernation)
+
+Hibernation (suspend-to-disk) is allowed image-wide via a systemd-sleep
+drop-in, so `systemctl hibernate` and suspend-then-hibernate are
+permitted. Because it needs a swap file sized for RAM and `resume=`
+kernel arguments specific to each disk, it is enabled per machine:
+
+```sh
+ujust hibernate-setup          # create swap file, set resume= kargs; reboot after
+ujust hibernate-setup --undo   # remove it again
+```
+
+It refuses on machines where Secure Boot enforces kernel lockdown, which
+blocks hibernation.
+
 ### Supply-chain integrity
 
 Every external artifact the build pulls in — git repositories, RPM

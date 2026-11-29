@@ -153,3 +153,65 @@ tailscale-up:
 # Leave your Tailscale network
 tailscale-down:
     sudo tailscale down
+
+# Enable hibernation (suspend-to-disk) on this machine: creates a swap
+# file big enough to hold RAM, registers it, and sets the resume= kernel
+# arguments (applied on next reboot). Per-machine because it depends on
+# this disk's filesystem and size. Refuses if Secure Boot is enforcing
+# kernel lockdown, which blocks hibernation. Use `--undo` to revert.
+hibernate-setup *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{args}}
+    SWAPFILE=/var/swap/hibernate.swap
+    clear_resume_kargs() {
+        local k
+        for k in $(rpm-ostree kargs | tr ' ' '\n' | grep -E '^resume(_offset)?=' || true); do
+            rpm-ostree kargs --delete-if-present="$k"
+        done
+    }
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$0" "$@"
+    fi
+    if [ "${1:-}" = "--undo" ]; then
+        swapoff "$SWAPFILE" 2>/dev/null || true
+        sed -i "\#^$SWAPFILE #d" /etc/fstab
+        rm -f "$SWAPFILE"
+        clear_resume_kargs
+        echo "Hibernation setup removed. Reboot to finish."
+        exit 0
+    fi
+    if grep -qs '\[integrity\]\|\[confidentiality\]' /sys/kernel/security/lockdown; then
+        echo "Kernel lockdown is active (Secure Boot), which disables hibernation." >&2
+        echo "Disable Secure Boot in firmware to use hibernation." >&2
+        exit 1
+    fi
+    ram_mib=$(awk '/MemTotal/{printf "%d", ($2/1024)+1}' /proc/meminfo)
+    # RAM plus a little headroom for compression variance.
+    size_mib=$(( ram_mib + ram_mib / 8 ))
+    mkdir -p "$(dirname "$SWAPFILE")"
+    fstype="$(findmnt -no FSTYPE -T "$(dirname "$SWAPFILE")")"
+    if [ ! -f "$SWAPFILE" ]; then
+        echo "==> Creating ${size_mib} MiB swap file at $SWAPFILE ($fstype)..."
+        if [ "$fstype" = btrfs ]; then
+            btrfs filesystem mkswapfile --size "${size_mib}m" "$SWAPFILE"
+        else
+            fallocate -l "${size_mib}M" "$SWAPFILE"
+            chmod 600 "$SWAPFILE"
+            mkswap "$SWAPFILE" > /dev/null
+        fi
+    fi
+    grep -q "^$SWAPFILE " /etc/fstab || echo "$SWAPFILE none swap defaults,pri=0 0 0" >> /etc/fstab
+    swapon --show=NAME --noheadings | grep -qx "$SWAPFILE" || swapon "$SWAPFILE"
+    uuid="$(findmnt -no UUID -T "$SWAPFILE")"
+    if [ "$fstype" = btrfs ]; then
+        offset="$(btrfs inspect-internal map-swapfile -r "$SWAPFILE")"
+    else
+        offset="$(filefrag -v "$SWAPFILE" | awk '$1=="0:"{gsub(/\.\./,"",$4); print $4; exit}')"
+    fi
+    echo "==> Setting resume=UUID=$uuid resume_offset=$offset (applies on next boot)..."
+    clear_resume_kargs
+    rpm-ostree kargs --append="resume=UUID=$uuid" --append="resume_offset=$offset"
+    echo "Done. Reboot, then test with: systemctl hibernate"
+    echo "Optional: close-lid suspend-then-hibernate via a logind drop-in"
+    echo "  (HandleLidSwitch=suspend-then-hibernate)."

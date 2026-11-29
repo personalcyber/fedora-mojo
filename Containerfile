@@ -280,3 +280,9 @@ COPY conf/systemd/user/fedora-mojo-brew-update.service conf/systemd/user/fedora-
 RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
     systemctl enable fedora-mojo-update.timer; \
     systemctl --global enable fedora-mojo-brew-update.timer
+
+# Hibernation: allow it in systemd-sleep (so COSMIC's power menu and
+# `systemctl hibernate` offer it). The swap file and resume= kernel
+# arguments are per-machine and are set up on request by
+# `ujust hibernate-setup`, not baked in here.
+COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf

@@ -219,6 +219,11 @@ check "Homebrew user update runs at idle priority" \
 check "system update service has a start timeout (a hung run can't block future updates)" \
   "grep -qx 'TimeoutStartSec=2h' /usr/lib/systemd/system/fedora-mojo-update.service"
 
+check_recipe_syntax "hibernate-setup"
+
+check "hibernation allowed in systemd-sleep config" \
+  "grep -qx 'AllowHibernation=yes' /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf && systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=yes'"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."
   exit 1
