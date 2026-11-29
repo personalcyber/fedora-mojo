@@ -221,6 +221,9 @@ check "bare ujust lists recipes instead of running one" \
 check "hibernation allowed in systemd-sleep config" \
   "grep -qx 'AllowHibernation=yes' /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf && systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=yes'"
 
+check "bootc default root filesystem set (needed by bootc-image-builder)" \
+  "grep -qx 'type = \"xfs\"' /usr/lib/bootc/install/00-fedora-mojo.toml"
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."
   exit 1
