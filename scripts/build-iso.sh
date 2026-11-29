@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # Build a bootable installer ISO from a published (or local) fedora-mojo
 # image via bootc-image-builder. See README.md's "Build an installable
-# ISO" section for the full explanation and config.toml.example for the
-# bootstrap-user customization this expects.
+# ISO" section for the full explanation. The default config (iso.toml)
+# bakes in no credentials: the installer prompts for the first local user.
 set -euo pipefail
 
 IMAGE="${1:-ghcr.io/personalcyber/fedora-mojo:latest}"
-CONFIG="${2:-config.toml}"
+CONFIG="${2:-iso.toml}"
 OUTPUT_DIR="${3:-output}"
 
 if [ ! -f "$CONFIG" ]; then
-    echo "No $CONFIG found." >&2
-    echo "Copy config.toml.example to $CONFIG and fill in a real SSH key" >&2
-    echo "and/or password hash first -- see README.md for how to generate" >&2
-    echo "one. config.toml is gitignored on purpose: never commit it." >&2
+    echo "Config file $CONFIG not found." >&2
     exit 1
 fi
 

@@ -227,9 +227,6 @@ wraps [`bootc-image-builder`](https://github.com/osbuild/bootc-image-builder)
 to turn the published image into a bootable installer ISO instead:
 
 ```sh
-cp config.toml.example config.toml
-# edit config.toml: add your own SSH key and/or a password hash
-# generated with `openssl passwd -6` -- see the comments in the file.
 ./scripts/build-iso.sh
 ```
 
@@ -238,14 +235,14 @@ This produces `output/bootiso/install.iso`. A few things worth knowing:
 - It needs `--privileged` (loop devices) and `sudo`, since
   `bootc-image-builder` builds the disk image locally rather than in a
   remote service.
-- The image ships no default user — FreeIPA is this fleet's system of
-  record for identity, not a baked-in account — so `config.toml`'s
-  `bootstrap` user (wheel/sudo) is what lets you log in on first boot to
-  run `ipa-client-install` at all. It's not meant to be a long-term
-  account once a machine is enrolled into FreeIPA.
-- `config.toml` is gitignored on purpose (it holds a password hash
-  and/or your SSH key): never commit the real one, only
-  `config.toml.example`.
+- **No credentials are baked into the ISO.** The installer prompts for
+  the first local user and password (and an optional root password), via
+  the Users module enabled in [`iso.toml`](iso.toml). Local accounts are
+  a normal way to log in on this image; FreeIPA is optional. Don't add a
+  `[[customizations.user]]` section to `iso.toml` -- it can't be
+  combined with the installer's own user screen and would put a
+  credential in an ISO that gets copied around. To use a different
+  config, pass its path as the second argument.
 - By default this builds from the published `:latest` image; pass a
   different ref as the first argument (e.g.
   `./scripts/build-iso.sh ghcr.io/<owner>/fedora-mojo:<commit-sha>`) to
@@ -274,12 +271,15 @@ already-partitioned filesystem.
 
 On first boot:
 
-1. **Join FreeIPA**, if your fleet uses it, with `ipa-client-install`
-   (provided by the pre-installed `freeipa-client` package) pointed at
-   your FreeIPA server.
-2. **Add users to the `brew` group** in FreeIPA for anyone who should
-   get Homebrew access; they can then run `ujust brew-setup`.
-3. Run `ujust --list` to see the available recipes, and apply whichever
+1. **Log in** as the local user you created in the installer.
+2. **Optionally join FreeIPA** with `ipa-client-install` (provided by
+   the pre-installed `freeipa-client` package) pointed at your FreeIPA
+   server. Local accounts keep working after enrollment.
+3. **Homebrew access** is granted by membership in the `brew` group:
+   add FreeIPA users to it in FreeIPA, or for a local user create the
+   group and add them (`sudo groupadd brew && sudo usermod -aG brew
+   <user>`). They can then run `ujust brew-setup`.
+4. Run `ujust --list` to see the available recipes, and apply whichever
    are relevant to that machine — e.g. `ujust chromebook-keyboard` on
    repurposed Chromebook hardware, `ujust tailscale-up` to join your
    tailnet. `ujust install-artcraft-office` installs the ArtCraft
