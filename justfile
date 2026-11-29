@@ -74,26 +74,6 @@ chromebook-keyboard:
     fi
     echo "Log out and back in for the change to take effect."
 
-# Add the bundled ArtCraft office apps (WordCraft, GridCraft, DeckCraft,
-# PdfCraft) to your application menu. The AppImages themselves are always
-# present at /usr/share/artcraft -- this just opts your own menu in, so
-# the apps don't clutter every user's launcher unconditionally.
-install-apps:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p "$HOME/.local/share/applications"
-    shopt -s nullglob
-    staged=(/usr/share/artcraft/desktop/*.desktop)
-    if [ ${#staged[@]} -eq 0 ]; then
-        echo "No ArtCraft apps are staged on this image." >&2
-        exit 1
-    fi
-    for f in "${staged[@]}"; do
-        cp "$f" "$HOME/.local/share/applications/"
-        echo "Installed: $(basename "$f" .desktop)"
-    done
-    echo "ArtCraft apps added to your application menu."
-
 # Factory-reset this machine's shared environment: deletes local
 # (non-FreeIPA) user accounts, Flatpaks installed beyond the image
 # baseline, every user's private Homebrew install, and this machine's
@@ -136,7 +116,7 @@ reset-system:
     done < <(getent -s files passwd)
 
     echo "==> Removing Flatpaks installed beyond the image baseline..."
-    baseline_apps=$'com.github.tchx84.Flatseal\nit.mijorus.gearlever'
+    baseline_apps=$'com.github.tchx84.Flatseal\nit.mijorus.gearlever\nai.storyteller.wordcraft\nai.storyteller.gridcraft\nai.storyteller.deckcraft\nai.storyteller.pdfcraft\nai.artcraft.app'
     for app in $(flatpak list --system --columns=application); do
         if ! grep -qxF "$app" <<< "$baseline_apps"; then
             echo "  removing $app"
