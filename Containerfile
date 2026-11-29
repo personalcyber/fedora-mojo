@@ -152,13 +152,10 @@ RUN set -eu; \
     dnf config-manager disable rpmfusion-free rpmfusion-free-updates rpmfusion-nonfree rpmfusion-nonfree-updates; \
     dnf clean all
 
-# Gear Lever (AppImage desktop integration), Flatseal (per-app Flatpak
-# permission management), and the ArtCraft apps (WordCraft, GridCraft,
-# DeckCraft, PdfCraft, plus ArtCraft Studio, the launcher) -- Gear Lever and
-# Flatseal come from Flathub, the ArtCraft apps from the FlatPark remote
-# (https://flatpark.org/collections/artcraft/, signed; its flatpakref key is
-# imported by remote-add). Their runtimes (org.freedesktop.Platform//26.08,
-# org.gnome.Platform//51) come from Flathub.
+# Gear Lever (AppImage desktop integration) and Flatseal (per-app Flatpak
+# permission management), both only officially distributed via Flathub. The
+# FlatPark remote (signed) is also added here for the ArtCraft apps, but those
+# are installed at first boot, not here: see the ArtCraft block below.
 # Pinned to specific commits (captured via `flatpak remote-info`), same as
 # every other external fetch in this file — `flatpak update --commit=` is
 # the verified way to pin, since `flatpak install <ref> <commit>` rejects a
@@ -188,8 +185,7 @@ RUN set -eu; \
 RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
     flatpak remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo; \
-    flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08 org.freedesktop.Platform.VAAPI.Intel//26.08; \
-    flatpak install -y --system flatpark ai.storyteller.wordcraft ai.storyteller.gridcraft ai.storyteller.deckcraft ai.storyteller.pdfcraft ai.artcraft.app; \
+    flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
     flatpak update -y --system --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
     flatpak update -y --system --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
@@ -197,17 +193,6 @@ RUN set -eu; \
     flatpak update -y --system --commit=ea550d0bdbaa416e3b9dbd51a55f5f73612e7c3fe9b1d3733791ed4004f3020b org.freedesktop.Platform.GL.default//25.08-extra; \
     flatpak update -y --system --commit=f68c296a49c549b75e104104d9e602b8d2992ccb94a9c3482a40b09e6d6492d7 org.freedesktop.Platform.VAAPI.Intel//25.08; \
     flatpak update -y --system --commit=3bf3b955b0227dc63cc89d9b450a03559cf0700b6e04eeb08964d39642dc58ad org.freedesktop.Platform.codecs-extra//25.08-extra; \
-    flatpak update -y --system --commit=df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c org.freedesktop.Platform//26.08; \
-    flatpak update -y --system --commit=5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6 org.freedesktop.Platform.GL.default//26.08; \
-    flatpak update -y --system --commit=4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff org.freedesktop.Platform.GL.default//26.08-extra; \
-    flatpak update -y --system --commit=5c21d37862eeba2aac022688ef5e4c0524e345aec1a215a822a24f4ab5a8984c org.freedesktop.Platform.VAAPI.Intel//26.08; \
-    flatpak update -y --system --commit=2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280 org.freedesktop.Platform.codecs-extra//26.08-extra; \
-    flatpak update -y --system --commit=8aba85f0de529e165481ae5e7162643aae8b85ef3522e09680b7fb7fa277dcac org.gnome.Platform//51; \
-    flatpak update -y --system --commit=63d94888e9ee29e5c5acb95b085cc332d61f55899616540fd286a850da6fbcba ai.storyteller.wordcraft; \
-    flatpak update -y --system --commit=d6766b453b66b05ec69df99c074e210aef912df74dffe657eb104482a1787ae6 ai.storyteller.gridcraft; \
-    flatpak update -y --system --commit=43c8191403d62d124007dca65a9b85f79b2bbe2058e715b69907d57e0d3763f5 ai.storyteller.deckcraft; \
-    flatpak update -y --system --commit=19fa541fd7e853b8b7d6f8ec20bc00ec75c828471a797e7b2dedf0ed8bc1dea7 ai.storyteller.pdfcraft; \
-    flatpak update -y --system --commit=337b983efb7daecc81ca9ac079b98666361ebb61a015eae9727f197a21e9bdb6 ai.artcraft.app; \
     [ "$(flatpak info --system --show-commit org.gnome.Platform//50)" = "ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464" ]; \
     [ "$(flatpak info --system --show-commit it.mijorus.gearlever)" = "76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835" ]; \
     [ "$(flatpak info --system --show-commit com.github.tchx84.Flatseal)" = "ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae" ]; \
@@ -215,36 +200,14 @@ RUN set -eu; \
     [ "$(flatpak info --system --show-commit org.freedesktop.Platform.GL.default//25.08-extra)" = "ea550d0bdbaa416e3b9dbd51a55f5f73612e7c3fe9b1d3733791ed4004f3020b" ]; \
     [ "$(flatpak info --system --show-commit org.freedesktop.Platform.VAAPI.Intel//25.08)" = "f68c296a49c549b75e104104d9e602b8d2992ccb94a9c3482a40b09e6d6492d7" ]; \
     [ "$(flatpak info --system --show-commit org.freedesktop.Platform.codecs-extra//25.08-extra)" = "3bf3b955b0227dc63cc89d9b450a03559cf0700b6e04eeb08964d39642dc58ad" ]; \
-    [ "$(flatpak info --system --show-commit org.freedesktop.Platform//26.08)" = "df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c" ]; \
-    [ "$(flatpak info --system --show-commit org.freedesktop.Platform.GL.default//26.08)" = "5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6" ]; \
-    [ "$(flatpak info --system --show-commit org.freedesktop.Platform.GL.default//26.08-extra)" = "4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff" ]; \
-    [ "$(flatpak info --system --show-commit org.freedesktop.Platform.VAAPI.Intel//26.08)" = "5c21d37862eeba2aac022688ef5e4c0524e345aec1a215a822a24f4ab5a8984c" ]; \
-    [ "$(flatpak info --system --show-commit org.freedesktop.Platform.codecs-extra//26.08-extra)" = "2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280" ]; \
-    [ "$(flatpak info --system --show-commit org.gnome.Platform//51)" = "8aba85f0de529e165481ae5e7162643aae8b85ef3522e09680b7fb7fa277dcac" ]; \
-    [ "$(flatpak info --system --show-commit ai.storyteller.wordcraft)" = "63d94888e9ee29e5c5acb95b085cc332d61f55899616540fd286a850da6fbcba" ]; \
-    [ "$(flatpak info --system --show-commit ai.storyteller.gridcraft)" = "d6766b453b66b05ec69df99c074e210aef912df74dffe657eb104482a1787ae6" ]; \
-    [ "$(flatpak info --system --show-commit ai.storyteller.deckcraft)" = "43c8191403d62d124007dca65a9b85f79b2bbe2058e715b69907d57e0d3763f5" ]; \
-    [ "$(flatpak info --system --show-commit ai.storyteller.pdfcraft)" = "19fa541fd7e853b8b7d6f8ec20bc00ec75c828471a797e7b2dedf0ed8bc1dea7" ]; \
-    [ "$(flatpak info --system --show-commit ai.artcraft.app)" = "337b983efb7daecc81ca9ac079b98666361ebb61a015eae9727f197a21e9bdb6" ]; \
     expected_refs="$(printf '%s\n' \
       com.github.tchx84.Flatseal/x86_64/stable \
       it.mijorus.gearlever/x86_64/stable \
-      ai.storyteller.wordcraft/x86_64/stable \
-      ai.storyteller.gridcraft/x86_64/stable \
-      ai.storyteller.deckcraft/x86_64/stable \
-      ai.storyteller.pdfcraft/x86_64/stable \
-      ai.artcraft.app/x86_64/stable \
-      org.gnome.Platform/x86_64/50 \
       org.freedesktop.Platform.GL.default/x86_64/25.08 \
       org.freedesktop.Platform.GL.default/x86_64/25.08-extra \
       org.freedesktop.Platform.VAAPI.Intel/x86_64/25.08 \
       org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra \
-      org.freedesktop.Platform/x86_64/26.08 \
-      org.freedesktop.Platform.GL.default/x86_64/26.08 \
-      org.freedesktop.Platform.GL.default/x86_64/26.08-extra \
-      org.freedesktop.Platform.VAAPI.Intel/x86_64/26.08 \
-      org.freedesktop.Platform.codecs-extra/x86_64/26.08-extra \
-      org.gnome.Platform/x86_64/51 \
+      org.gnome.Platform/x86_64/50 \
       | sort)"; \
     actual_refs="$(flatpak list --system --columns=ref | sort)"; \
     if [ "$actual_refs" != "$expected_refs" ]; then \
@@ -270,6 +233,14 @@ RUN chmod +x /usr/bin/ujust
 # unit, enabled globally and gated on ~/.homebrew existing.
 COPY scripts/update-all /usr/libexec/fedora-mojo/update-all
 COPY conf/systemd/system/fedora-mojo-update.service conf/systemd/system/fedora-mojo-update.timer /usr/lib/systemd/system/
+# ArtCraft apps (WordCraft, GridCraft, DeckCraft, PdfCraft + ArtCraft Studio)
+# come from FlatPark and use Flatpak extra-data, whose apply_extra needs a
+# bubblewrap sandbox unavailable in an unprivileged image build. They are
+# therefore installed once at first boot, commit-pinned and verified.
+COPY scripts/install-artcraft-flatpaks /usr/libexec/fedora-mojo/install-artcraft-flatpaks
+COPY conf/systemd/system/fedora-mojo-artcraft-flatpaks.service /usr/lib/systemd/system/
+RUN chmod 0755 /usr/libexec/fedora-mojo/install-artcraft-flatpaks; \
+    systemctl enable fedora-mojo-artcraft-flatpaks.service
 COPY conf/systemd/user/fedora-mojo-brew-update.service conf/systemd/user/fedora-mojo-brew-update.timer /usr/lib/systemd/user/
 RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
     systemctl enable fedora-mojo-update.timer; \

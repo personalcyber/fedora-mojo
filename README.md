@@ -63,8 +63,10 @@ re-verifies the image on every change before it's published.
   image-shipped recipes.
 - **ArtCraft** office/creative suite (WordCraft, GridCraft, DeckCraft,
   PdfCraft) and the **ArtCraft Studio** launcher (`ai.artcraft.app`)
-  installed as commit-pinned system Flatpaks from the
-  [FlatPark](https://flatpark.org/collections/artcraft/) remote, with
+  installed at first boot as commit-pinned system Flatpaks from the
+  [FlatPark](https://flatpark.org/collections/artcraft/) remote
+  (`fedora-mojo-artcraft-flatpaks.service`; they use Flatpak extra-data,
+  which can't run in an unprivileged image build), with
   **Gear Lever** (via Flatpak) to give users a GUI for integrating and
   managing any AppImages they bring themselves.
 - **Flatpak app management**: the Flathub and FlatPark remotes are

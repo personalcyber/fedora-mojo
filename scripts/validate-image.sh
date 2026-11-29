@@ -111,21 +111,6 @@ check "intel-media-driver (iHD) present" \
 check "libva-intel-driver (legacy i965) present" \
   "rpm -q libva-intel-driver"
 
-check "WordCraft Flatpak present, from FlatPark, pinned" \
-  "flatpak list --system --columns=application,origin | grep -qx 'ai.storyteller.wordcraft\sflatpark' && [ \"\$(flatpak info --system --show-commit ai.storyteller.wordcraft)\" = 63d94888e9ee29e5c5acb95b085cc332d61f55899616540fd286a850da6fbcba ]"
-
-check "GridCraft Flatpak present, from FlatPark, pinned" \
-  "flatpak list --system --columns=application,origin | grep -qx 'ai.storyteller.gridcraft\sflatpark' && [ \"\$(flatpak info --system --show-commit ai.storyteller.gridcraft)\" = d6766b453b66b05ec69df99c074e210aef912df74dffe657eb104482a1787ae6 ]"
-
-check "DeckCraft Flatpak present, from FlatPark, pinned" \
-  "flatpak list --system --columns=application,origin | grep -qx 'ai.storyteller.deckcraft\sflatpark' && [ \"\$(flatpak info --system --show-commit ai.storyteller.deckcraft)\" = 43c8191403d62d124007dca65a9b85f79b2bbe2058e715b69907d57e0d3763f5 ]"
-
-check "PdfCraft Flatpak present, from FlatPark, pinned" \
-  "flatpak list --system --columns=application,origin | grep -qx 'ai.storyteller.pdfcraft\sflatpark' && [ \"\$(flatpak info --system --show-commit ai.storyteller.pdfcraft)\" = 19fa541fd7e853b8b7d6f8ec20bc00ec75c828471a797e7b2dedf0ed8bc1dea7 ]"
-
-check "ArtCraft Studio (launcher) Flatpak present, from FlatPark, pinned" \
-  "flatpak list --system --columns=application,origin | grep -qx 'ai.artcraft.app\sflatpark' && [ \"\$(flatpak info --system --show-commit ai.artcraft.app)\" = 337b983efb7daecc81ca9ac079b98666361ebb61a015eae9727f197a21e9bdb6 ]"
-
 check "Gear Lever present" \
   "flatpak list --system --columns=application | grep -qx it.mijorus.gearlever"
 
@@ -147,24 +132,6 @@ check "org.freedesktop.Platform.VAAPI.Intel//25.08 pinned to the expected commit
 check "org.freedesktop.Platform.codecs-extra//25.08-extra pinned to the expected commit" \
   "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform.codecs-extra//25.08-extra)\" = 3bf3b955b0227dc63cc89d9b450a03559cf0700b6e04eeb08964d39642dc58ad ]"
 
-check "org.freedesktop.Platform//26.08 pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform//26.08)\" = df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c ]"
-
-check "org.freedesktop.Platform.GL.default//26.08 pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform.GL.default//26.08)\" = 5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6 ]"
-
-check "org.freedesktop.Platform.GL.default//26.08-extra pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform.GL.default//26.08-extra)\" = 4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff ]"
-
-check "org.freedesktop.Platform.VAAPI.Intel//26.08 pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform.VAAPI.Intel//26.08)\" = 5c21d37862eeba2aac022688ef5e4c0524e345aec1a215a822a24f4ab5a8984c ]"
-
-check "org.freedesktop.Platform.codecs-extra//26.08-extra pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.freedesktop.Platform.codecs-extra//26.08-extra)\" = 2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280 ]"
-
-check "org.gnome.Platform//51 pinned to the expected commit" \
-  "[ \"\$(flatpak info --system --show-commit org.gnome.Platform//51)\" = 8aba85f0de529e165481ae5e7162643aae8b85ef3522e09680b7fb7fa277dcac ]"
-
 check "Flathub remote explicitly configured" \
   "flatpak remotes --system --columns=name | grep -qx flathub"
 
@@ -172,7 +139,16 @@ check "FlatPark remote explicitly configured" \
   "flatpak remotes --system --columns=name | grep -qx flatpark"
 
 check "No unexpected flatpak refs beyond the pinned/known set" \
-  "expected=\$(printf '%s\n' com.github.tchx84.Flatseal/x86_64/stable it.mijorus.gearlever/x86_64/stable ai.storyteller.wordcraft/x86_64/stable ai.storyteller.gridcraft/x86_64/stable ai.storyteller.deckcraft/x86_64/stable ai.storyteller.pdfcraft/x86_64/stable ai.artcraft.app/x86_64/stable org.gnome.Platform/x86_64/50 org.freedesktop.Platform.GL.default/x86_64/25.08 org.freedesktop.Platform.GL.default/x86_64/25.08-extra org.freedesktop.Platform.VAAPI.Intel/x86_64/25.08 org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra org.freedesktop.Platform/x86_64/26.08 org.freedesktop.Platform.GL.default/x86_64/26.08 org.freedesktop.Platform.GL.default/x86_64/26.08-extra org.freedesktop.Platform.VAAPI.Intel/x86_64/26.08 org.freedesktop.Platform.codecs-extra/x86_64/26.08-extra org.gnome.Platform/x86_64/51 | sort); [ \"\$(flatpak list --system --columns=ref | sort)\" = \"\$expected\" ]"
+  "expected=\$(printf '%s\n' com.github.tchx84.Flatseal/x86_64/stable it.mijorus.gearlever/x86_64/stable org.freedesktop.Platform.GL.default/x86_64/25.08 org.freedesktop.Platform.GL.default/x86_64/25.08-extra org.freedesktop.Platform.VAAPI.Intel/x86_64/25.08 org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra org.gnome.Platform/x86_64/50 | sort); [ \"\$(flatpak list --system --columns=ref | sort)\" = \"\$expected\" ]"
+
+check "ArtCraft first-boot installer present and executable" \
+  "test -x /usr/libexec/fedora-mojo/install-artcraft-flatpaks"
+
+check "ArtCraft first-boot install service enabled" \
+  "systemctl is-enabled fedora-mojo-artcraft-flatpaks.service"
+
+check "ArtCraft installer pins every ref to a commit" \
+  "[ \"\$(grep -c '^  \"[a-zA-Z.]*[^|]*|[0-9a-f]\\{64\\}\"\$' /usr/libexec/fedora-mojo/install-artcraft-flatpaks)\" -eq 11 ]"
 
 check "Flatseal present" \
   "flatpak list --system --columns=application | grep -qx com.github.tchx84.Flatseal"
