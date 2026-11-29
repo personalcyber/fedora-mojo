@@ -220,6 +220,13 @@ check "system update service has a start timeout (a hung run can't block future 
   "grep -qx 'TimeoutStartSec=2h' /usr/lib/systemd/system/fedora-mojo-update.service"
 
 check_recipe_syntax "hibernate-setup"
+for r in rollback toggle-updates bios bios-info logs-this-boot logs-last-boot check-local-overrides clean-system admin-group; do
+  check_recipe_syntax "$r"
+done
+check "dmidecode installed (bios-info)" \
+  "command -v dmidecode"
+check "bare ujust lists recipes instead of running one" \
+  "just --justfile /usr/share/fedora-mojo/justfile --show _default | grep -q \"ujust --list\""
 
 check "hibernation allowed in systemd-sleep config" \
   "grep -qx 'AllowHibernation=yes' /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf && systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=yes'"
