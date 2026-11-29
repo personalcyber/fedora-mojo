@@ -130,7 +130,7 @@ re-verifies the image on every change before it's published.
   available recipe (`update`, `rollback`, `toggle-updates`, `brew-setup`,
   `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
   `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
-  `clean-system`, ...). Bare `ujust` lists them too, and extra
+  `clean-system`, `admin-group`, ...). Bare `ujust` lists them too, and extra
   recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and
@@ -139,6 +139,16 @@ re-verifies the image on every change before it's published.
 - **Branded boot splash**: a Plymouth theme shows the Fedora Mojo spark
   mark and wordmark from early boot, so machines running this image
   are clearly identifiable as Fedora Mojo rather than stock Fedora.
+
+### Administrator access for FreeIPA groups
+
+`ujust admin-group [group]` grants a FreeIPA (or any SSSD-visible) group
+administrator rights on that machine, defaulting to `sysadmins`: it writes
+a `/etc/sudoers.d` rule (validated with `visudo`) and a polkit admin rule
+so members authenticate as themselves for both `sudo` and GUI prompts.
+`ujust admin-group --remove [group]` revokes it and `--list` shows what
+the recipe has granted. It is per-machine; FreeIPA's own central sudo
+rules are separate and unaffected.
 
 ### Power management (hibernation)
 

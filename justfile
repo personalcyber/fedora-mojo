@@ -313,3 +313,73 @@ clean-system:
         "$HOME/.homebrew/bin/brew" autoremove
         "$HOME/.homebrew/bin/brew" cleanup
     fi
+
+# Grant a FreeIPA (or any SSSD-visible) group administrator rights on this
+# machine, via both sudo and polkit (GUI auth prompts). Default group:
+# "sysadmins". Usage:
+#   ujust admin-group                 grant to "sysadmins"
+#   ujust admin-group ops             grant to group "ops"
+#   ujust admin-group --remove [grp]  revoke (default "sysadmins")
+#   ujust admin-group --list          show groups granted by this recipe
+# Per-machine and local: it writes /etc/sudoers.d and /etc/polkit-1/rules.d
+# files named fedora-mojo-admin-<group>. FreeIPA's own central sudo rules
+# (sudorule) are independent of this and unaffected.
+admin-group *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{args}}
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$0" "$@"
+    fi
+    SUDOERS_DIR=/etc/sudoers.d
+    POLKIT_DIR=/etc/polkit-1/rules.d
+    PREFIX=50-fedora-mojo-admin-
+    mode=grant
+    case "${1:-}" in
+        --remove) mode=remove; shift ;;
+        --list)   mode=list;   shift ;;
+    esac
+    if [ "$mode" = list ]; then
+        found=0
+        for f in "$SUDOERS_DIR/$PREFIX"*; do
+            [ -e "$f" ] || continue
+            echo "${f##*/$PREFIX}"
+            found=1
+        done
+        [ "$found" = 1 ] || echo "(no groups granted by this recipe)"
+        exit 0
+    fi
+    group="${1:-sysadmins}"
+    # Strict name check: the value ends up in a sudoers line and a
+    # JavaScript string, so nothing beyond POSIX group-name characters.
+    if ! [[ "$group" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        echo "Invalid group name: $group" >&2
+        exit 1
+    fi
+    sudoers="$SUDOERS_DIR/$PREFIX$group"
+    rules="$POLKIT_DIR/$PREFIX$group.rules"
+    if [ "$mode" = remove ]; then
+        rm -f "$sudoers" "$rules"
+        echo "Removed admin rights for group '$group' (members keep any rights granted elsewhere)."
+        exit 0
+    fi
+    if ! getent group "$group" > /dev/null; then
+        echo "Warning: group '$group' is not resolvable here yet (is this machine enrolled" >&2
+        echo "in FreeIPA and sssd running?). Installing the rules anyway." >&2
+    fi
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    printf '%%%s ALL=(ALL) ALL\n' "$group" > "$tmp"
+    visudo -cf "$tmp" > /dev/null
+    install -m 0440 -o root -g root "$tmp" "$sudoers"
+    mkdir -p "$POLKIT_DIR"
+    {
+        echo "// Managed by \"ujust admin-group\": members of $group authenticate as"
+        echo "// themselves (not root) for polkit administrator actions."
+        echo "polkit.addAdminRule(function(action, subject) {"
+        echo "    return [\"unix-group:$group\"];"
+        echo "});"
+    } > "$rules"
+    chmod 0644 "$rules"
+    echo "Group '$group' now has sudo and polkit administrator rights on this machine."
+    echo "Members may need to log out and back in for group membership to refresh."

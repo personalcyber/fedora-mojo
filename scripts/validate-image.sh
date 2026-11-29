@@ -220,7 +220,7 @@ check "system update service has a start timeout (a hung run can't block future 
   "grep -qx 'TimeoutStartSec=2h' /usr/lib/systemd/system/fedora-mojo-update.service"
 
 check_recipe_syntax "hibernate-setup"
-for r in rollback toggle-updates bios bios-info logs-this-boot logs-last-boot check-local-overrides clean-system; do
+for r in rollback toggle-updates bios bios-info logs-this-boot logs-last-boot check-local-overrides clean-system admin-group; do
   check_recipe_syntax "$r"
 done
 check "dmidecode installed (bios-info)" \
