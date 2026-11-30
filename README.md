@@ -70,7 +70,8 @@ re-verifies the image on every change before it's published.
   GridCraft, DeckCraft, PdfCraft) system-wide as commit-pinned
   Flatpaks during machine setup.
 - **Flatpak app management**: the Flathub and FlatPark remotes are
-  configured system-wide, and **Flatseal** is installed so users can inspect and
+  configured system-wide (FlatPark is also re-added at boot if missing, so
+  machines installed before it joined the image pick it up on update), and **Flatseal** is installed so users can inspect and
   adjust individual Flatpak apps' sandbox permissions without the CLI.
 - **LibreOffice and Thunderbird are explicitly excluded** (not present
   on this Atomic base by default, but removed defensively in case a

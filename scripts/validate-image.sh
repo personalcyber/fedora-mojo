@@ -144,6 +144,9 @@ check "org.freedesktop.Platform.codecs-extra//25.08-extra pinned to the expected
 check "Flathub remote explicitly configured" \
   "flatpak remotes --system --columns=name | grep -qx flathub"
 
+check "FlatPark repo file shipped and remote-ensure service enabled" \
+  "test -f /usr/share/fedora-mojo/flatpark.flatpakrepo && systemctl is-enabled fedora-mojo-flatpak-remotes.service"
+
 check "FlatPark remote explicitly configured" \
   "flatpak remotes --system --columns=name | grep -qx flatpark"
 
