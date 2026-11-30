@@ -14,17 +14,20 @@ if [ "$scope" = "--system" ] && [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-# ref|commit
+# ref|commit. Order matters: apps first, then the Platform extensions, then
+# Platform last. Updating a ref can drag its runtime/extensions to the latest
+# commit, which would silently undo an earlier pin, so the refs others depend
+# on are pinned after the refs that depend on them.
 PINS=(
-  "org.freedesktop.Platform//26.08|df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c"
-  "org.freedesktop.Platform.GL.default//26.08|5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6"
-  "org.freedesktop.Platform.GL.default//26.08-extra|4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff"
-  "org.freedesktop.Platform.VAAPI.Intel//26.08|5c21d37862eeba2aac022688ef5e4c0524e345aec1a215a822a24f4ab5a8984c"
-  "org.freedesktop.Platform.codecs-extra//26.08-extra|2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280"
   "ai.storyteller.wordcraft|63d94888e9ee29e5c5acb95b085cc332d61f55899616540fd286a850da6fbcba"
   "ai.storyteller.gridcraft|d6766b453b66b05ec69df99c074e210aef912df74dffe657eb104482a1787ae6"
   "ai.storyteller.deckcraft|43c8191403d62d124007dca65a9b85f79b2bbe2058e715b69907d57e0d3763f5"
   "ai.storyteller.pdfcraft|19fa541fd7e853b8b7d6f8ec20bc00ec75c828471a797e7b2dedf0ed8bc1dea7"
+  "org.freedesktop.Platform.GL.default//26.08|5aec1b8281d53c91bdac451eb577ec5331ca0e34d89cf0dcc8dba2360171eae6"
+  "org.freedesktop.Platform.GL.default//26.08-extra|4d87aeea9f59d46e1d7189c0c7b5c6ab608ef6400ac0960f4561adb9933241ff"
+  "org.freedesktop.Platform.VAAPI.Intel//26.08|5c21d37862eeba2aac022688ef5e4c0524e345aec1a215a822a24f4ab5a8984c"
+  "org.freedesktop.Platform.codecs-extra//26.08-extra|2b9f95bc563d70b2530abecba6773b37e7d4785c9cf668301ae91a2782585280"
+  "org.freedesktop.Platform//26.08|df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c"
 )
 APPS=(ai.storyteller.wordcraft ai.storyteller.gridcraft ai.storyteller.deckcraft ai.storyteller.pdfcraft)
 
@@ -37,7 +40,7 @@ fp install flatpark "${APPS[@]}"
 fp install flathub org.freedesktop.Platform.VAAPI.Intel//26.08
 
 for p in "${PINS[@]}"; do
-  fp update --commit="${p#*|}" "${p%%|*}"
+  fp update --no-deps --no-related --commit="${p#*|}" "${p%%|*}"
 done
 for p in "${PINS[@]}"; do
   [ "$(flatpak info "$scope" --show-commit "${p%%|*}")" = "${p#*|}" ] \
