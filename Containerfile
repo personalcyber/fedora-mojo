@@ -251,6 +251,11 @@ RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
 # `ujust hibernate-setup`, not baked in here.
 COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf
 
+# Default wallpaper: system-default COSMIC config so cosmic-bg has a source on
+# a user's first login. Without it, a fresh user's cosmic-bg starts with "No
+# source for wallpaper" and ignores Settings changes until the next login.
+COPY conf/cosmic/com.system76.CosmicBackground/ /usr/share/cosmic/com.system76.CosmicBackground/
+
 # Default root filesystem for `bootc install` and bootc-image-builder. The
 # fedora-ostree-desktops base doesn't ship one (unlike fedora-bootc), so
 # without this the ISO build fails with "no default root filesystem type
