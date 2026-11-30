@@ -235,12 +235,15 @@ This produces `output/bootiso/install.iso`. A few things worth knowing:
 - It needs `--privileged` (loop devices) and `sudo`, since
   `bootc-image-builder` builds the disk image locally rather than in a
   remote service.
-- **No credentials are baked into the ISO.** The installer prompts for
-  the first local user and password (and an optional root password), via
-  the Users module enabled in [`iso.toml`](iso.toml). Local accounts are
-  a normal way to log in on this image; FreeIPA is optional. Don't add a
-  `[[customizations.user]]` section to `iso.toml` -- it can't be
-  combined with the installer's own user screen and would put a
+- **The installer is interactive**: it asks for language, keyboard,
+  installation disk, network and the first local user and password, like
+  a standard Fedora install. This comes from the empty kickstart block in
+  [`iso.toml`](iso.toml); without it `bootc-image-builder` generates an
+  unattended install. It wipes the disk you select, so try it in a VM
+  first.
+- **No credentials are baked into the ISO.** Local accounts are a normal
+  way to log in on this image; FreeIPA is optional. Don't add a
+  `[[customizations.user]]` section to `iso.toml` -- it would put a
   credential in an ISO that gets copied around. To use a different
   config, pass its path as the second argument.
 - By default this builds from the published `:latest` image; pass a
