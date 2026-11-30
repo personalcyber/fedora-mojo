@@ -1,0 +1,173 @@
+# cosmic-greeter FreeIPA Listing & Local-User Exclusion Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Fork `cosmic-greeter-daemon` (only — the GUI frontend crate is untouched) so the COSMIC login screen (a) lists FreeIPA/SSSD domain users alongside local users, and (b) hides a configurable list of local accounts from the displayed list. Auth behavior is unchanged: any valid username, listed or not, local or domain, can still log in via greetd/PAM.
+
+**Architecture:** Add a new Rust-toolchain builder stage to the `Containerfile` that fetches the exact source Fedora 45's `cosmic-atomic` image ships for `cosmic-greeter` (`dnf download --source`), applies a small patch to the daemon's AccountsService-backed user-enumeration code, and rebuilds just the daemon binary. The final image stage `COPY --from=` the patched binary over the stock one, matching the existing `alsa-ucm-conf-cros` builder-stage pattern already in this Containerfile. New behavior is driven by two new keys appended to the existing `/etc/greetd/cosmic-greeter.toml`: `excluded_users` (list of usernames to drop from the daemon's enumerated list) and `freeipa_enabled` (bool, gates the SSSD InfoPipe query). FreeIPA users are fetched live via SSSD's `org.freedesktop.sssd.infopipe` D-Bus interface on every daemon start, merged into the same list structure already fed to the frontend, and the fetch fails open (local users only) if SSSD/the IPA server is unreachable.
+
+**Tech Stack:** Rust (cargo, the daemon's existing `zbus`/`accounts-service` D-Bus dependencies), Fedora SRPM/`dnf download --source`, Podman/`Containerfile` multi-stage build, TOML config.
+
+**Spec:** This plan's own header + the grilling transcript that produced it; tracked as [personalcyber/fedora-mojo#37](https://github.com/personalcyber/fedora-mojo/issues/37). Decisions settled during grilling:
+- Fork scope: `cosmic-greeter-daemon` only, frontend crate untouched, no visual distinction between local/domain users.
+- FreeIPA users enumerated via SSSD InfoPipe D-Bus directly from the daemon (not via AccountsService, which does not and will not enumerate SSSD users on this system — confirmed empirically: this system's `org.freedesktop.Accounts.User` interface has no `Hidden` property at all, only `SystemAccount`/`LocalAccount`/`Locked`).
+- No caching of the domain-user enumeration; queried fresh on every greeter start.
+- SSSD/IPA unreachable → fail open, local users only, never block login.
+- Exclusion is display-only (hides from the list); excluded users can still type their username manually and log in.
+- Exclusion list is a bespoke config key (no existing OS-level hidden-user mechanism to extend).
+- Build is local-only, baked into the Containerfile at image-build time — no COPR project.
+
+## Global Constraints
+
+- Base image: `quay.io/fedora-ostree-desktops/cosmic-atomic:45` (do not bump as part of this work).
+- Upstream source must be Fedora 45's exact shipped SRPM for `cosmic-greeter` (via `dnf download --source cosmic-greeter`), not a fresh clone of `pop-os/cosmic-greeter` — the rebuilt binary must drop in as a replacement for the one Fedora's `cosmic-atomic:45` image already ships.
+- No change to greetd, PAM, or any auth path. No change to the frontend/GUI crate.
+- Config keys live in the existing `/etc/greetd/cosmic-greeter.toml`, not a new file.
+- Follow this repo's pinned-commit discipline for anything fetched in the Containerfile (exact tag/commit + checksum, per the `alsa-ucm-conf-cros` and `ffpolicy` stages already in the file).
+- Document the new config keys and the fork's existence in `GLOSSARY.md` and a new ADR under `docs/adr/`, per `docs/agents/domain.md`.
+
+## Review Focus
+
+- **Malformed/missing `excluded_users` or `freeipa_enabled` key** (admin typo, wrong type, or field omitted entirely): daemon must not crash — treat as empty exclusion list / `freeipa_enabled = false` respectively, and still show local users. (Task 3, Task 4)
+- **SSSD InfoPipe unreachable or returns an error** (network down, VPN not up, `sssd` service stopped): daemon must fail open — greeter still starts and shows local users only, within a bounded time (no indefinite hang blocking the login screen). (Task 4)
+- **Username collision between a local account and a domain account** (e.g. a local `jsmith` and an IPA `jsmith`): list must not show a duplicate or crash — local entry wins (local accounts are authoritative; this also matches "exclude" semantics, since an excluded local user's domain namesake should still appear). (Task 4)
+- **Excluding every local user, or excluding a user who doesn't exist** (typo in config, or the last local account gets excluded): the greeter must still render a non-empty, functional login screen (showing remaining/domain users, or a manual-entry option) rather than an empty/broken list. (Task 3)
+- **Upstream SRPM for Fedora 45 not matching the running image's installed `cosmic-greeter` version** (package updated upstream between image builds): Task 1's fetch step must pin and verify the exact version/release currently installed in the base image, not just "latest available," so the rebuilt binary is a true drop-in replacement. (Task 1)
+
+---
+
+### Task 0: File the tracking issue — DONE
+
+**Files:** none (GitHub only)
+
+- [x] **Step 1:** `gh` located at `/var/home/linuxbrew/.linuxbrew/bin/gh`, re-authenticated by the user.
+- [x] **Step 2:** Issue created: [personalcyber/fedora-mojo#37](https://github.com/personalcyber/fedora-mojo/issues/37).
+- [x] **Step 3:** Spec line above updated with the issue link.
+
+---
+
+### Task 1: Vendor and inspect upstream source; stand up an unmodified builder stage
+
+This is a spike: the exact file/function names in Tasks 2–4 depend on what this task finds in real upstream source, which is not available on this machine today. Its deliverable is a working, unmodified rebuild of `cosmic-greeter-daemon` baked into the image — proof the builder stage and pinning are correct — plus a short findings note fixing the exact names Tasks 2–4 will patch.
+
+**Files:**
+- Create: `docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md` (the findings note: exact crate/file where user enumeration happens, the AccountsService call(s) used today, the data structure handed to the frontend, and the exact NEVRA of the installed `cosmic-greeter` package this was built against)
+- Modify: `Containerfile` — new stage, e.g. `cosmic-greeter-daemon-builder`, inserted before `FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45`
+- Modify: `scripts/validate-image.sh` — add a check that the rebuilt daemon binary is the one installed (see Step 6)
+
+**Interfaces:**
+- Produces: the findings note's exact names are consumed verbatim by Tasks 2–4 — do not let those tasks guess at names this task already pinned down.
+
+- [ ] **Step 1:** On a Fedora 45 host (or inside a throwaway `quay.io/fedora-ostree-desktops/cosmic-atomic:45` container), run `rpm -q cosmic-greeter --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n'` to get the exact NEVRA this image ships, and `dnf download --source cosmic-greeter-<that-NEVRA>` to fetch the matching SRPM (not just "latest").
+- [ ] **Step 2:** Unpack the SRPM (`rpm2cpio ... | cpio -idmv`, then extract the actual tarball/patches it references) and locate the enumeration logic: grep for `AccountsService`, `org.freedesktop.Accounts`, `ListCachedUsers`, or similar in the extracted source tree.
+- [ ] **Step 3:** Write `docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md` recording: the source crate path, the exact function(s) that build the user list, the exact type/struct handed to the frontend (field names), the SRPM's exact NEVRA and download URL/checksum, and confirmation of whether `com.system76.CosmicGreeter`'s own D-Bus interface (seen at `busctl --system list` as root-owned) exposes anything relevant.
+- [ ] **Step 4:** Add a `cosmic-greeter-daemon-builder` stage to `Containerfile`: start from a Rust builder image (match the existing `ffpolicy-builder` pattern — pin a specific `rust:<version>-slim` or similar tag by digest), `dnf download --source` the pinned SRPM inside the stage (or `COPY` it in from a repo-local cache if offline builds are required — match whatever this repo already does for reproducibility; check `ffpolicy`'s pinned-tarball-plus-sha256 pattern for precedent), unpack, and `cargo build --release` the **unmodified** daemon to prove the toolchain and dependencies resolve.
+- [ ] **Step 5:** In the final image stage, add `COPY --from=cosmic-greeter-daemon-builder /path/to/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon` (adjust path per Step 1's findings) immediately after the existing `dnf install` line, and add a `test -f`/`rpm -q`-style verification following this Containerfile's established pattern (see the `alsa-ucm-conf-cros` stage for the idiom).
+- [ ] **Step 6:** Add a check to `scripts/validate-image.sh`: `check "cosmic-greeter-daemon is the fedora-mojo rebuild" "cosmic-greeter-daemon --version | grep -q <marker>"` — if the upstream binary has no version/marker string to grep, instead compare the installed binary's checksum against a checksum baked in by the builder stage (e.g. a sidecar file written in Step 5).
+- [ ] **Step 7:** Build the image (`podman build` per this repo's existing build process) and confirm it builds successfully and boots to the greeter unchanged (manual check — no new behavior yet, this task only proves the rebuild pipeline).
+- [ ] **Step 8: Commit**
+
+```bash
+git add Containerfile scripts/validate-image.sh docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md
+git commit -m "build: rebuild cosmic-greeter-daemon from Fedora's pinned source as a builder stage"
+```
+
+---
+
+### Task 2: Add and wire the two new config keys
+
+**Files:**
+- Modify: the daemon's config-parsing source file (exact path from Task 1's findings note) — add `excluded_users: Vec<String>` (default: empty) and `freeipa_enabled: bool` (default: `false`) fields to the config struct, both optional with the stated defaults so a config file lacking them still parses.
+- Modify: `/etc/greetd/cosmic-greeter.toml` as shipped/templated by this repo (locate the file this repo controls — check `conf/` for a toml this Containerfile `COPY`s into place; if the file is entirely owned by the upstream package today, add a `COPY` step in the Containerfile instead that appends/overrides it)
+- Test: the daemon's existing config-parsing test module (per Task 1 findings — extend it, don't create a new test file if one exists)
+
+**Interfaces:**
+- Produces: `Config.excluded_users: Vec<String>`, `Config.freeipa_enabled: bool`, consumed by Task 3 and Task 4 respectively.
+
+- [ ] **Step 1: Write the failing test** — a config-parsing test asserting that a TOML snippet with `excluded_users = ["svc_backup"]` and `freeipa_enabled = true` parses into those exact field values, and a second test asserting a TOML snippet with neither key present parses with `excluded_users == vec![]` and `freeipa_enabled == false` (covers the Review Focus item: malformed/missing key must not crash).
+- [ ] **Step 2: Run the tests to verify they fail** (field doesn't exist yet) — `cargo test <module>::config -- --nocapture` (exact command per Task 1's findings).
+- [ ] **Step 3: Implement the two new fields** on the config struct with `#[serde(default)]` (or this project's existing default-handling idiom, per Task 1 findings).
+- [ ] **Step 4: Run the tests to verify they pass.**
+- [ ] **Step 5: Commit**
+
+```bash
+git add <config source file> <config test file> <toml/Containerfile change>
+git commit -m "feat: add excluded_users and freeipa_enabled config keys to cosmic-greeter.toml"
+```
+
+---
+
+### Task 3: Local-user exclusion
+
+**Files:**
+- Modify: the daemon's user-enumeration source file (per Task 1's findings) — filter the list built from AccountsService against `Config.excluded_users` before it's handed to the frontend.
+- Test: same module as Task 2's config tests, or the enumeration module's existing test file per Task 1 findings.
+
+**Interfaces:**
+- Consumes: `Config.excluded_users: Vec<String>` from Task 2.
+- Produces: the filtered local-user list, merged with Task 4's domain-user list before being returned to the frontend — Task 4 must call this task's filter function (name it, e.g., `filter_excluded(users: Vec<User>, excluded: &[String]) -> Vec<User>`) rather than re-filtering independently.
+
+- [ ] **Step 1: Write the failing test** for `filter_excluded`: given a list of users including one whose username matches an entry in `excluded_users`, assert the returned list omits it and retains all others, case-sensitively (usernames are case-sensitive on this system per `getent`/NSS convention — confirm against Task 1 findings if upstream does otherwise).
+- [ ] **Step 2: Write a second failing test** covering the Review Focus edge case: `excluded_users` lists every current local username (or a nonexistent username) — assert `filter_excluded` returns an empty list without panicking (and does not affect domain users, proven in Task 4's integration test).
+- [ ] **Step 3: Run tests to verify they fail.**
+- [ ] **Step 4: Implement `filter_excluded`** as a pure function over the existing `Vec<User>`-equivalent type found in Task 1.
+- [ ] **Step 5: Wire `filter_excluded` into the real enumeration path**, called on the AccountsService-derived list before it reaches the frontend-facing return value.
+- [ ] **Step 6: Run tests to verify they pass.**
+- [ ] **Step 7: Commit**
+
+```bash
+git add <enumeration source file> <test file>
+git commit -m "feat: hide excluded local users from the greeter's user list"
+```
+
+---
+
+### Task 4: FreeIPA/SSSD InfoPipe enumeration, merged and fail-open
+
+**Files:**
+- Create: a new module for the SSSD InfoPipe D-Bus client (e.g. `src/sssd_infopipe.rs`, exact crate layout per Task 1 findings) — a function like `list_domain_users() -> Result<Vec<User>, SssdError>` that calls `org.freedesktop.sssd.infopipe`'s user-listing method (confirm exact method name against the InfoPipe D-Bus introspection on this machine: `busctl --system introspect org.freedesktop.sssd.infopipe /org/freedesktop/sssd/infopipe/Users` once that service is activated by a real query — it showed as `(activatable)` during grilling research, not yet introspected).
+- Modify: the enumeration source file from Task 3 — when `Config.freeipa_enabled` is true, call `list_domain_users()`, merge its result with the (already-exclusion-filtered) local list, and on any `SssdError` (timeout, D-Bus error, domain unreachable) log and return the local-only list instead of propagating the error.
+- Test: new test file for `sssd_infopipe`, plus an integration-style test in the enumeration module for the merge/fail-open/dedup behavior.
+
+**Interfaces:**
+- Consumes: `Config.freeipa_enabled: bool` (Task 2), `filter_excluded` and its output type (Task 3).
+- Produces: the final merged `Vec<User>` returned to the frontend — this is the end of the pipeline; no later task consumes it.
+
+- [ ] **Step 1:** `busctl --system introspect org.freedesktop.sssd.infopipe /org/freedesktop/sssd/infopipe/Users` (this activates the service) to get the exact method signature; record it in the findings note from Task 1 if it wasn't already captured.
+- [ ] **Step 2: Write the failing test** for the merge function (name it, e.g., `merge_users(local: Vec<User>, domain: Vec<User>) -> Vec<User>`): given one local user and one distinct domain user, assert both appear in the result (covers "FreeIPA users show up").
+- [ ] **Step 3: Write the failing test** for the Review Focus dedup case: a local user and a domain user share the same username — assert the merged result contains exactly one entry for that username and it is the local one (local wins).
+- [ ] **Step 4: Write the failing test** for fail-open: stub `list_domain_users()` to return `Err(...)` — assert the enumeration path still returns the (filtered) local-only list rather than erroring or panicking, and that this happens without the test needing a real timeout (inject the error directly; don't test real network timeout here — that's a manual/integration check, see Step 8).
+- [ ] **Step 5: Run tests to verify they fail.**
+- [ ] **Step 6: Implement `list_domain_users`** against the InfoPipe interface found in Step 1, and `merge_users` with local-wins dedup by username.
+- [ ] **Step 7: Wire it into the enumeration path**: when `freeipa_enabled`, call `list_domain_users()`, `match` on its `Result`, log a warning and fall back to local-only on `Err`, otherwise `merge_users`.
+- [ ] **Step 8: Manual verification** (not automated — needs a real FreeIPA domain): with the test machine joined to the IPA domain, confirm domain users appear on the actual greeter screen; then disconnect network/stop `sssd` and confirm the greeter still starts and shows local users within a few seconds (no indefinite hang) — record the observed behavior in a comment on [issue #37](https://github.com/personalcyber/fedora-mojo/issues/37).
+- [ ] **Step 9: Run automated tests to verify they pass.**
+- [ ] **Step 10: Commit**
+
+```bash
+git add src/sssd_infopipe.rs <sssd_infopipe test file> <enumeration source file> <enumeration test file>
+git commit -m "feat: list FreeIPA/SSSD domain users on the greeter, fail open if unreachable"
+```
+
+---
+
+### Task 5: Documentation and final image validation
+
+**Files:**
+- Create: `docs/adr/00XX-fork-cosmic-greeter-daemon-for-freeipa-and-exclusion.md` (next free ADR number) — summarizing the decision to fork only the daemon, enumerate via SSSD InfoPipe directly rather than patching AccountsService, and keep exclusion display-only.
+- Modify: `GLOSSARY.md` — add an entry for `excluded_users` / the fork, using this repo's existing term-entry style (see the `Brew group` entry for format).
+- Modify: `scripts/validate-image.sh` — add a check that `freeipa_enabled` and `excluded_users` keys are present (or absent-but-defaulted) in the shipped `/etc/greetd/cosmic-greeter.toml` without crashing `cosmic-greeter-daemon --help`/an equivalent smoke invocation, per the config contract from Task 2.
+
+**Interfaces:**
+- Consumes: nothing new — this task only documents and smoke-tests prior tasks' outputs.
+
+- [ ] **Step 1:** Write the ADR per this repo's existing ADR format (see `docs/adr/0002-isolated-homebrew-per-brew-group-user.md` for the "chosen approach, why, known consequences, rejected alternatives" structure).
+- [ ] **Step 2:** Add the `GLOSSARY.md` entry.
+- [ ] **Step 3:** Add the `validate-image.sh` check.
+- [ ] **Step 4:** Build the full image and run `scripts/validate-image.sh` end-to-end; confirm all checks (new and pre-existing) pass.
+- [ ] **Step 5: Commit**
+
+```bash
+git add docs/adr/00XX-*.md GLOSSARY.md scripts/validate-image.sh
+git commit -m "docs: record the cosmic-greeter fork decision and validate it in CI"
+```
