@@ -48,10 +48,14 @@ check "Fedora Mojo Plymouth theme files present" \
 check "Fedora Mojo set as the default Plymouth theme" \
   "[ \"\$(plymouth-set-default-theme)\" = fedora-mojo ]"
 
-check "Default COSMIC wallpaper config shipped and its image exists" \
-  "test -f /usr/share/cosmic/com.system76.CosmicBackground/v1/all && \
-   test -f /usr/share/cosmic/com.system76.CosmicBackground/v1/same-on-all && \
-   test -f /usr/share/backgrounds/default.jpg"
+check "Default COSMIC wallpaper config 'all' shipped" \
+  "test -f /usr/share/cosmic/com.system76.CosmicBackground/v1/all"
+
+check "Default COSMIC wallpaper config 'same-on-all' shipped" \
+  "test -f /usr/share/cosmic/com.system76.CosmicBackground/v1/same-on-all"
+
+check "Default wallpaper image exists (path referenced by the shipped config)" \
+  "ls -la /usr/share/backgrounds/ >&2; test -f /usr/share/backgrounds/default.jpg"
 
 check "Montserrat resolves as its own font family (not a fallback) for the boot splash wordmark" \
   "[ \"\$(fc-match -f '%{family}' 'Montserrat:bold')\" = Montserrat ]"
