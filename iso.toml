@@ -1,16 +1,20 @@
 # bootc-image-builder config for scripts/build-iso.sh. Safe to commit: it
 # holds no credentials.
 #
-# The installer asks whoever is installing the machine to create the
-# first local user (and set its password) on the installer's own screens,
-# so no account or secret is baked into the ISO. Local accounts are a
-# first-class login on this image; enrolling into FreeIPA afterwards
-# (`ipa-client-install`) is optional and adds to them rather than
-# replacing them.
+# An EMPTY custom kickstart is what makes the installer interactive.
+# Without a [customizations.installer.kickstart] block, bootc-image-builder
+# generates a fully unattended install (no disk, network or user prompts).
+# With it, Anaconda asks for language, keyboard, installation destination
+# (disk), network and the first local user/password. bootc-image-builder
+# still injects the `ostreecontainer` line that deploys this image, so
+# don't add one here, and don't add any other kickstart commands (e.g.
+# autopart/clearpart) -- they would turn the matching screens back off.
 #
-# Do NOT add a [[customizations.user]] section here: it can't be combined
-# with the installer's own user screen, and it would bake a credential
-# into an ISO that gets copied around.
+# Do NOT add a [[customizations.user]] section: it bakes a credential
+# into an ISO that gets copied around, and it can't be combined with a
+# custom kickstart.
+#
+# The installer still wipes whatever disk you pick, so test in a VM first.
 
-[customizations.installer.modules]
-enable = ["org.fedoraproject.Anaconda.Modules.Users"]
+[customizations.installer.kickstart]
+contents = ""
