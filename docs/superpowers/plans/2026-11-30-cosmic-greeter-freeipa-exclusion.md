@@ -58,13 +58,13 @@ This is a spike: the exact file/function names in Tasks 2–4 depend on what thi
 **Interfaces:**
 - Produces: the findings note's exact names are consumed verbatim by Tasks 2–4 — do not let those tasks guess at names this task already pinned down.
 
-- [ ] **Step 1:** On a Fedora 45 host (or inside a throwaway `quay.io/fedora-ostree-desktops/cosmic-atomic:45` container), run `rpm -q cosmic-greeter --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n'` to get the exact NEVRA this image ships, and `dnf download --source cosmic-greeter-<that-NEVRA>` to fetch the matching SRPM (not just "latest").
-- [ ] **Step 2:** Unpack the SRPM (`rpm2cpio ... | cpio -idmv`, then extract the actual tarball/patches it references) and locate the enumeration logic: grep for `AccountsService`, `org.freedesktop.Accounts`, `ListCachedUsers`, or similar in the extracted source tree.
-- [ ] **Step 3:** Write `docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md` recording: the source crate path, the exact function(s) that build the user list, the exact type/struct handed to the frontend (field names), the SRPM's exact NEVRA and download URL/checksum, and confirmation of whether `com.system76.CosmicGreeter`'s own D-Bus interface (seen at `busctl --system list` as root-owned) exposes anything relevant.
-- [ ] **Step 4:** Add a `cosmic-greeter-daemon-builder` stage to `Containerfile`: start from a Rust builder image (match the existing `ffpolicy-builder` pattern — pin a specific `rust:<version>-slim` or similar tag by digest), `dnf download --source` the pinned SRPM inside the stage (or `COPY` it in from a repo-local cache if offline builds are required — match whatever this repo already does for reproducibility; check `ffpolicy`'s pinned-tarball-plus-sha256 pattern for precedent), unpack, and `cargo build --release` the **unmodified** daemon to prove the toolchain and dependencies resolve.
-- [ ] **Step 5:** In the final image stage, add `COPY --from=cosmic-greeter-daemon-builder /path/to/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon` (adjust path per Step 1's findings) immediately after the existing `dnf install` line, and add a `test -f`/`rpm -q`-style verification following this Containerfile's established pattern (see the `alsa-ucm-conf-cros` stage for the idiom).
-- [ ] **Step 6:** Add a check to `scripts/validate-image.sh`: `check "cosmic-greeter-daemon is the fedora-mojo rebuild" "cosmic-greeter-daemon --version | grep -q <marker>"` — if the upstream binary has no version/marker string to grep, instead compare the installed binary's checksum against a checksum baked in by the builder stage (e.g. a sidecar file written in Step 5).
-- [ ] **Step 7:** Build the image (`podman build` per this repo's existing build process) and confirm it builds successfully and boots to the greeter unchanged (manual check — no new behavior yet, this task only proves the rebuild pipeline).
+- [x] **Step 1:** Done — both the host and the pinned base image report `cosmic-greeter-1.12.0-1.fc45.x86_64`; fetched the matching SRPM via `dnf download --source`.
+- [x] **Step 2:** Done — see findings note. Enumeration is `pwd::Passwd::iter()` in `daemon/src/main.rs`'s `GreeterProxy::get_user_data()`, not AccountsService D-Bus.
+- [x] **Step 3:** Done — `docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md`, including the correction on `/etc/greetd/cosmic-greeter.toml` not being a daemon config file.
+- [x] **Step 4:** Done — `cosmic-greeter-daemon-builder` stage added to `Containerfile`, verified locally in a scratch container before committing to the Containerfile (unmodified daemon built successfully with `cargo build --release --offline -p cosmic-greeter-daemon`, `Finished release profile [optimized] target(s)`).
+- [x] **Step 5:** Done — `COPY --from=` + sha256 checksum verification added right after the existing `dnf install` line in the final stage.
+- [x] **Step 6:** Done — `validate-image.sh` check added (checksum comparison, since there's no `--version` flag on this binary).
+- [x] **Step 7:** Done — full `podman build` succeeded end-to-end (all 32 final-stage steps, tagged `localhost/fedora-mojo:cosmic-greeter-task1`), and `scripts/validate-image.sh localhost/fedora-mojo:cosmic-greeter-task1` reports **all checks passed**, including the new one.
 - [ ] **Step 8: Commit**
 
 ```bash
@@ -75,6 +75,8 @@ git commit -m "build: rebuild cosmic-greeter-daemon from Fedora's pinned source 
 ---
 
 ### Task 2: Add and wire the two new config keys
+
+**Dev workflow (applies to Tasks 2-4 alike):** the daemon's source isn't tracked in this repo — it's fetched fresh from Fedora's SRPM at image-build time (Task 1). Develop and run tests in the scratch checkout at the builder container's `/tmp/extracted/src` (or a fresh copy of it), then `git diff` that scratch checkout against its pristine state to produce a numbered `.patch` file under `patches/cosmic-greeter-daemon/`, which is what this repo actually tracks and what the Containerfile's builder stage applies. Each task's "Files" below name the scratch-checkout paths being edited; the commit step adds the resulting `.patch` file(s), not the scratch-checkout paths themselves.
 
 **Files:**
 - Create: a new module in the daemon crate, e.g. `daemon/src/mojo_config.rs`, with a `MojoConfig` struct (`excluded_users: Vec<String>` default empty, `freeipa_enabled: bool` default `false`) and a `MojoConfig::load() -> MojoConfig` that reads `/etc/cosmic-greeter-mojo.toml` via the `toml` crate, returning `MojoConfig::default()` on any read/parse error (missing file, malformed TOML) rather than erroring — logged via the existing `tracing` setup, not propagated.
@@ -92,7 +94,7 @@ git commit -m "build: rebuild cosmic-greeter-daemon from Fedora's pinned source 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add daemon/src/mojo_config.rs daemon/Cargo.toml daemon/src/main.rs conf/cosmic-greeter-mojo.toml Containerfile
+git add patches/cosmic-greeter-daemon/0001-add-mojo-config.patch conf/cosmic-greeter-mojo.toml Containerfile
 git commit -m "feat: add /etc/cosmic-greeter-mojo.toml with excluded_users and freeipa_enabled keys"
 ```
 
@@ -117,7 +119,7 @@ git commit -m "feat: add /etc/cosmic-greeter-mojo.toml with excluded_users and f
 - [ ] **Step 7: Commit**
 
 ```bash
-git add daemon/src/main.rs
+git add patches/cosmic-greeter-daemon/0002-exclude-local-users.patch
 git commit -m "feat: hide excluded local users from the greeter's user list"
 ```
 
@@ -147,7 +149,7 @@ git commit -m "feat: hide excluded local users from the greeter's user list"
 - [ ] **Step 10: Commit**
 
 ```bash
-git add daemon/src/sssd_infopipe.rs daemon/src/main.rs daemon/Cargo.toml
+git add patches/cosmic-greeter-daemon/0003-freeipa-enumeration.patch
 git commit -m "feat: list FreeIPA/SSSD domain users on the greeter, fail open if unreachable"
 ```
 

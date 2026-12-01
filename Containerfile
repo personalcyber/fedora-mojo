@@ -39,12 +39,68 @@ COPY policies.yaml /tmp/policies.yaml
 RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-policies.json && \
     python3 -c "import json; d = json.load(open('/tmp/raw-policies.json')); json.dump({'policies': d['policies']['values']}, open('/tmp/policies.json', 'w'), indent=2, sort_keys=True)"
 
+# Build-time-only stage that rebuilds cosmic-greeter-daemon from the exact
+# source Fedora 45 ships (dnf download --source), so the final image's binary
+# is a drop-in replacement carrying our FreeIPA/exclusion patch on top —
+# see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md for
+# why only this one daemon binary is rebuilt (the GUI frontend is untouched)
+# and why enumeration lives in GreeterProxy::get_user_data(), not
+# AccountsService D-Bus as initially assumed.
+#
+# The SRPM is checksum-pinned to the exact NEVRA this image's base
+# (quay.io/fedora-ostree-desktops/cosmic-atomic:45) ships — verified
+# directly, both match cosmic-greeter-1.12.0-1.fc45. If Fedora ships a newer
+# build before this pin is bumped, the checksum check below fails the build
+# loudly rather than silently rebuilding against a mismatched version.
+#
+# Built from the workspace root (not `daemon/` alone): the daemon crate's
+# Cargo.toml uses `workspace = true` dependencies, so standalone resolution
+# would fail; `-p cosmic-greeter-daemon` still compiles only the daemon's own
+# dependency subgraph, not the GUI frontend's (libcosmic, iced, iCU, etc.).
+# `vendor-config-1.12.0.toml` (Fedora's own vendored-deps config, from the
+# same SRPM) is installed as `.cargo/config.toml` so cargo resolves from the
+# bundled `vendor/` tree instead of the network — this build has no
+# guaranteed network access inside the cargo step itself.
+FROM registry.fedoraproject.org/fedora:45 AS cosmic-greeter-daemon-builder
+RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+      gcc gcc-c++ systemd-devel dbus-devel libinput-devel && dnf clean all
+COPY patches/cosmic-greeter-daemon/ /tmp/patches/
+RUN set -eu; \
+    cd /tmp; \
+    dnf download --source cosmic-greeter-1.12.0-1.fc45; \
+    echo '24ee4635f1749348128b02d9670ab021e1868a1a00b0fa22ba9c73e45c1c1ba6  cosmic-greeter-1.12.0-1.fc45.src.rpm' | sha256sum -c -; \
+    mkdir extracted && cd extracted; \
+    rpm2cpio ../cosmic-greeter-1.12.0-1.fc45.src.rpm | cpio -idm; \
+    mkdir src; \
+    tar xzf cosmic-greeter-1.12.0.tar.gz -C src --strip-components=1; \
+    tar xzf vendor-1.12.0.tar.gz -C src; \
+    mkdir -p src/.cargo; \
+    cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
+    cd src; \
+    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 < "$p"; done; \
+    cargo build --release --offline -p cosmic-greeter-daemon; \
+    sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
+
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
 LABEL org.opencontainers.image.title="fedora-mojo" \
       org.opencontainers.image.description="Custom Fedora Atomic build with FreeIPA"
 
 RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
+
+# Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
+# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+# The sha256 sidecar (installed next to the binary, not under /usr/bin) lets
+# scripts/validate-image.sh prove the binary running on a booted image is
+# actually this rebuild, not the stock one — there is no --version flag to
+# check (confirmed: no CLI arg parsing at all in daemon/src/main.rs).
+COPY --from=cosmic-greeter-daemon-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
+COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
+RUN set -eu; \
+    test -f /usr/bin/cosmic-greeter-daemon; \
+    expected="$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)"; \
+    actual="$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)"; \
+    [ "$expected" = "$actual" ] || { echo "cosmic-greeter-daemon checksum mismatch after COPY"; exit 1; }
 
 # Brand the boot splash: a script-based Plymouth theme showing the
 # Fedora Mojo spark mark (pulsing) and wordmark, set as the default and

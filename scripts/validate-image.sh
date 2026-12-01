@@ -37,6 +37,13 @@ check "COSMIC greeter is the enabled display manager" \
 check "SDDM absent" \
   "! rpm -q sddm"
 
+# cosmic-greeter-daemon is rebuilt from source (fedora-mojo's FreeIPA listing
+# + local-user exclusion fork); there's no --version flag to check (confirmed:
+# daemon/src/main.rs has no CLI arg parsing), so this compares the installed
+# binary's checksum against the sidecar the builder stage wrote alongside it.
+check "cosmic-greeter-daemon is the fedora-mojo rebuild, not the stock binary" \
+  "[ \"\$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)\" ]"
+
 check "ujust command present" \
   "command -v ujust"
 
