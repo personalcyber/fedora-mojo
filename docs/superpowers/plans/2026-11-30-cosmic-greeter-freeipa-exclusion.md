@@ -143,13 +143,8 @@ Note: `excluded_users`/`freeipa_enabled` aren't called from any live code path y
 **Interfaces:**
 - Consumes: nothing new — this task only documents and smoke-tests prior tasks' outputs.
 
-- [ ] **Step 1:** Write the ADR per this repo's existing ADR format (see `docs/adr/0002-isolated-homebrew-per-brew-group-user.md` for the "chosen approach, why, known consequences, rejected alternatives" structure).
-- [ ] **Step 2:** Add the `GLOSSARY.md` entry.
-- [ ] **Step 3:** Add the `validate-image.sh` check.
-- [ ] **Step 4:** Build the full image and run `scripts/validate-image.sh` end-to-end; confirm all checks (new and pre-existing) pass.
-- [ ] **Step 5: Commit**
-
-```bash
-git add docs/adr/00XX-*.md GLOSSARY.md scripts/validate-image.sh
-git commit -m "docs: record the cosmic-greeter fork decision and validate it in CI"
-```
+- [x] **Step 1:** Done — `docs/adr/0004-fork-cosmic-greeter-daemon-for-freeipa-and-exclusion.md`.
+- [x] **Step 2:** Done — `GLOSSARY.md` entry for "cosmic-greeter-mojo fork".
+- [x] **Step 3:** Done — added a second check (`cosmic-greeter-mojo.toml parses and has both expected keys`, via `python3 -c "import tomllib; ..."`) alongside the existing "shipped" check.
+- [x] **Step 4:** Done — full image build (100% cache hit, since only `validate-image.sh` changed, not the `Containerfile`) + `scripts/validate-image.sh` end-to-end: **all 79 checks passed**, including both new mojo-config checks and the marker-grep/checksum checks from earlier tasks.
+- [x] **Step 5: Commit** — commit df8fac9.
