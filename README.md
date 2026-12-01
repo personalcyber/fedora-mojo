@@ -289,6 +289,28 @@ On first boot:
    tailnet. `ujust install-artcraft-office` installs the ArtCraft
    office apps (needs network and sudo).
 
+#### Login screen: hide local users and list FreeIPA users (optional)
+
+The login screen is cosmic-greeter with a patched daemon. Its settings
+live in `/etc/cosmic-greeter-mojo.toml`, which ships with safe defaults:
+
+```toml
+excluded_users = []     # local usernames to hide from the user list
+freeipa_enabled = false # also list FreeIPA/SSSD domain users
+```
+
+To change them, edit the file as root (`sudo nano /etc/cosmic-greeter-mojo.toml`).
+The greeter reads it each time the login screen loads, so no restart is needed.
+
+- **`excluded_users`** hides accounts from the list only. A hidden user can
+  still log in by typing their username, so this is not access control.
+- **`freeipa_enabled = true`** lists domain users, queried live from SSSD over
+  D-Bus. The machine must be enrolled in the domain (step 2 above). If the
+  domain is unreachable, the list falls back to local users after 5 seconds
+  rather than blocking login. This path has not yet been tested end-to-end on
+  a booted login screen, so enable it on one test machine first. Tracked in
+  [issue #37](https://github.com/personalcyber/fedora-mojo/issues/37).
+
 ### 5. Ongoing updates
 
 Machines keep themselves current. A daily timer
