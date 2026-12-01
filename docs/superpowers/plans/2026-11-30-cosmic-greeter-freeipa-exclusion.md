@@ -87,16 +87,10 @@ git commit -m "build: rebuild cosmic-greeter-daemon from Fedora's pinned source 
 **Interfaces:**
 - Produces: `MojoConfig.excluded_users: Vec<String>`, `MojoConfig.freeipa_enabled: bool`, consumed by Task 3 and Task 4 respectively.
 
-- [ ] **Step 1: Write the failing test** — a parsing test asserting that a TOML string `excluded_users = ["svc_backup"]\nfreeipa_enabled = true` parses into those exact field values, and a second test asserting an empty TOML string parses with `excluded_users == vec![]` and `freeipa_enabled == false` (covers the Review Focus item: malformed/missing key must not crash), and a third test asserting a malformed TOML string (e.g. `excluded_users = "not-a-list"`) causes `MojoConfig::load()`'s caller-facing behavior (parse-from-str helper, not the file-reading wrapper) to fall back to defaults rather than panic.
-- [ ] **Step 2: Run the tests to verify they fail** (type doesn't exist yet) — `cargo test -p cosmic-greeter-daemon mojo_config -- --nocapture`.
-- [ ] **Step 3: Implement `MojoConfig`** with `#[derive(serde::Deserialize, Default)]` and `#[serde(default)]` on both fields, plus a pure `MojoConfig::from_str(s: &str) -> MojoConfig` (defaults on parse error — this is what Step 1's malformed-TOML test exercises) and a thin `MojoConfig::load() -> MojoConfig` that reads `/etc/cosmic-greeter-mojo.toml` and calls `from_str`, defaulting on a missing file too.
-- [ ] **Step 4: Run the tests to verify they pass.**
-- [ ] **Step 5: Commit**
+- [x] **Step 1-4:** Done in a scratch dev checkout (RED confirmed via `cargo test -p cosmic-greeter-daemon mojo_config` failing on missing `from_str`, then GREEN with all 3 tests passing). `MojoConfig::from_str`/`load` implemented as planned; module declared via `mod mojo_config;` in `daemon/src/main.rs` (binary-only, not part of the public lib API).
+- [x] **Step 5: Commit** — generated `patches/cosmic-greeter-daemon/0001-add-mojo-config.patch` via `git diff` in the scratch checkout, verified it applies cleanly (`patch -p1 --no-backup-if-mismatch --fuzz=0`) against a fresh pristine extraction, added `conf/cosmic-greeter-mojo/cosmic-greeter-mojo.toml` (shipped default) + wired into `Containerfile`, full image rebuild + `validate-image.sh` green. Commit 3ecc8ea.
 
-```bash
-git add patches/cosmic-greeter-daemon/0001-add-mojo-config.patch conf/cosmic-greeter-mojo.toml Containerfile
-git commit -m "feat: add /etc/cosmic-greeter-mojo.toml with excluded_users and freeipa_enabled keys"
-```
+Note: `excluded_users`/`freeipa_enabled` aren't called from any live code path yet (that's Task 3/4) — `cargo build --release` dead-code-eliminates `MojoConfig` and its `CONFIG_PATH` string from the binary, confirmed directly. A security-review-suggested marker-grep check was attempted and reverted for this reason; it'll land with whichever of Task 3/4 first calls `MojoConfig::load()`.
 
 ---
 
