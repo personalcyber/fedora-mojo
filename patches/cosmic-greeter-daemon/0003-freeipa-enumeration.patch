@@ -40,10 +40,10 @@ index 85d323c..79bb59e 100644
          }
 diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
 new file mode 100644
-index 0000000..aee3f15
+index 0000000..cec8f8b
 --- /dev/null
 +++ b/daemon/src/sssd_infopipe.rs
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,204 @@
 +#[derive(Debug)]
 +pub struct SssdError(pub String);
 +
@@ -60,7 +60,88 @@ index 0000000..aee3f15
 +const USERS_IFACE: &str = "org.freedesktop.sssd.infopipe.Users";
 +const USER_IFACE: &str = "org.freedesktop.sssd.infopipe.Users.User";
 +
++// Bounds how long the greeter will wait on SSSD InfoPipe before failing open
++// to local-only users. zbus's Proxy::call/get_property have no reply
++// deadline of their own, and the frontend calls get_user_data() before
++// constructing its UI — an unbounded hang here means no UI is ever built,
++// not just a missing domain-user list.
++const DOMAIN_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
++
++// Caps how many domain users a single wildcard ListByName query can return,
++// so one very large domain can't make the greeter's user list unbounded.
++const MAX_DOMAIN_USERS: u32 = 1000;
++
++async fn with_timeout<F, T>(duration: std::time::Duration, fut: F) -> Result<T, SssdError>
++where
++    F: std::future::Future<Output = Result<T, SssdError>>,
++{
++    match tokio::time::timeout(duration, fut).await {
++        Ok(result) => result,
++        Err(_) => Err(SssdError(format!(
++            "timed out after {duration:?} waiting for SSSD InfoPipe"
++        ))),
++    }
++}
++
++fn collect_users(results: Vec<Result<pwd::Passwd, SssdError>>) -> Vec<pwd::Passwd> {
++    results
++        .into_iter()
++        .filter_map(|r| match r {
++            Ok(user) => Some(user),
++            Err(err) => {
++                tracing::warn!("skipping unreadable SSSD InfoPipe user entry: {err}");
++                None
++            }
++        })
++        .collect()
++}
++
++async fn fetch_user(
++    connection: &zbus::Connection,
++    path: zbus::OwnedObjectPath,
++) -> Result<pwd::Passwd, SssdError> {
++    let user_proxy = zbus::Proxy::new(connection, INFOPIPE_DEST, path, USER_IFACE)
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++
++    let name: String = user_proxy
++        .get_property("name")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let uid: u32 = user_proxy
++        .get_property("uidNumber")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let gid: u32 = user_proxy
++        .get_property("gidNumber")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let home: String = user_proxy
++        .get_property("homeDirectory")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let shell: String = user_proxy
++        .get_property("loginShell")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let gecos: String = user_proxy.get_property("gecos").await.unwrap_or_default();
++
++    Ok(pwd::Passwd {
++        name,
++        passwd: None,
++        uid,
++        gid,
++        gecos: Some(gecos),
++        dir: home,
++        shell,
++    })
++}
++
 +pub async fn list_domain_users() -> Result<Vec<pwd::Passwd>, SssdError> {
++    with_timeout(DOMAIN_FETCH_TIMEOUT, list_domain_users_uncapped()).await
++}
++
++async fn list_domain_users_uncapped() -> Result<Vec<pwd::Passwd>, SssdError> {
 +    let connection = zbus::Connection::system()
 +        .await
 +        .map_err(|e| SssdError(e.to_string()))?;
@@ -70,50 +151,16 @@ index 0000000..aee3f15
 +        .map_err(|e| SssdError(e.to_string()))?;
 +
 +    let paths: Vec<zbus::OwnedObjectPath> = users_proxy
-+        .call("ListByName", &("*", 0u32))
++        .call("ListByName", &("*", MAX_DOMAIN_USERS))
 +        .await
 +        .map_err(|e| SssdError(e.to_string()))?;
 +
-+    let mut users = Vec::with_capacity(paths.len());
++    let mut results = Vec::with_capacity(paths.len());
 +    for path in paths {
-+        let user_proxy = zbus::Proxy::new(&connection, INFOPIPE_DEST, path, USER_IFACE)
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+
-+        let name: String = user_proxy
-+            .get_property("name")
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+        let uid: u32 = user_proxy
-+            .get_property("uidNumber")
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+        let gid: u32 = user_proxy
-+            .get_property("gidNumber")
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+        let home: String = user_proxy
-+            .get_property("homeDirectory")
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+        let shell: String = user_proxy
-+            .get_property("loginShell")
-+            .await
-+            .map_err(|e| SssdError(e.to_string()))?;
-+        let gecos: String = user_proxy.get_property("gecos").await.unwrap_or_default();
-+
-+        users.push(pwd::Passwd {
-+            name,
-+            passwd: None,
-+            uid,
-+            gid,
-+            gecos: Some(gecos),
-+            dir: home,
-+            shell,
-+        });
++        results.push(fetch_user(&connection, path).await);
 +    }
 +
-+    Ok(users)
++    Ok(collect_users(results))
 +}
 +
 +pub fn merge_users(local: Vec<pwd::Passwd>, domain: Vec<pwd::Passwd>) -> Vec<pwd::Passwd> {
@@ -180,5 +227,24 @@ index 0000000..aee3f15
 +        let result = apply_domain_result(local, Err(SssdError("domain unreachable".to_string())));
 +        let names: Vec<_> = result.iter().map(|u| u.name.clone()).collect();
 +        assert_eq!(names, vec!["alice".to_string()]);
++    }
++
++    #[test]
++    fn skips_unreadable_entries_without_discarding_the_rest() {
++        let results = vec![
++            Ok(passwd("alice", 1000)),
++            Err(SssdError("bad entry".to_string())),
++            Ok(passwd("bob", 1001)),
++        ];
++        let users = collect_users(results);
++        let names: Vec<_> = users.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string(), "bob".to_string()]);
++    }
++
++    #[tokio::test]
++    async fn with_timeout_converts_elapsed_into_sssd_error() {
++        let never = std::future::pending::<Result<Vec<pwd::Passwd>, SssdError>>();
++        let result = with_timeout(std::time::Duration::from_millis(20), never).await;
++        assert!(result.is_err());
 +    }
 +}

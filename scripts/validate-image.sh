@@ -50,6 +50,19 @@ check "cosmic-greeter-daemon is the fedora-mojo rebuild, not the stock binary" \
 check "cosmic-greeter-daemon binary contains the mojo config fork marker" \
   "grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon"
 
+check "cosmic-greeter-daemon binary contains the FreeIPA/InfoPipe fork marker" \
+  "grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon"
+
+# sssd-dbus provides org.freedesktop.sssd.infopipe, which the FreeIPA listing
+# feature calls at runtime. It isn't a direct dependency of anything this
+# image installs explicitly — it only arrives transitively via
+# freeipa-client -> sssd-tools -> sssd-dbus (confirmed with `dnf repoquery
+# --whatrequires sssd-dbus`). If that chain is ever restructured upstream,
+# freeipa_enabled = true becomes a silent no-op (fail-open swallows the
+# resulting D-Bus ServiceUnknown error) rather than a loud failure.
+check "sssd-dbus present (provides org.freedesktop.sssd.infopipe for FreeIPA listing)" \
+  "rpm -q sssd-dbus"
+
 check "cosmic-greeter-mojo.toml default config shipped" \
   "test -f /etc/cosmic-greeter-mojo.toml"
 

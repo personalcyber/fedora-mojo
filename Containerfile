@@ -80,6 +80,7 @@ RUN set -eu; \
     patch_count=0; \
     for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
     echo "$patch_count" > /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    cargo test --release --offline -p cosmic-greeter-daemon; \
     cargo build --release --offline -p cosmic-greeter-daemon; \
     sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
 
@@ -120,7 +121,7 @@ COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr
 COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
 RUN set -eu; \
     patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
-    [ "$patch_count" -ge 1 ] || { echo "No patches applied to cosmic-greeter-daemon — this build would silently ship the stock, unpatched daemon instead of the FreeIPA/exclusion fork."; exit 1; }; \
+    [ "$patch_count" -eq 3 ] || { echo "Expected exactly 3 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
     stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
     [ -n "$stock_version" ] || { echo "stock cosmic-greeter version capture was empty"; exit 1; }; \
@@ -134,6 +135,7 @@ RUN set -eu; \
     [ -n "$stock" ] || { echo "stock cosmic-greeter-daemon checksum capture was empty"; exit 1; }; \
     [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no mojo-config marker — the fork patch did not actually land in this binary"; exit 1; }; \
+    grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no FreeIPA/InfoPipe marker — patch 0003 did not actually land in this binary"; exit 1; }; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
 
 # Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/

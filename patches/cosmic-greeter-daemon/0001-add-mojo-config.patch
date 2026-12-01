@@ -33,10 +33,10 @@ index 36589d4..d978d3f 100644
  use std::error::Error;
 diff --git a/daemon/src/mojo_config.rs b/daemon/src/mojo_config.rs
 new file mode 100644
-index 0000000..8499a68
+index 0000000..93afea5
 --- /dev/null
 +++ b/daemon/src/mojo_config.rs
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,89 @@
 +const CONFIG_PATH: &str = "/etc/cosmic-greeter-mojo.toml";
 +
 +#[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -47,13 +47,45 @@ index 0000000..8499a68
 +    pub freeipa_enabled: bool,
 +}
 +
++fn parse_key<T: serde::de::DeserializeOwned + Default>(table: &toml::Table, key: &str) -> T {
++    match table.get(key) {
++        None => T::default(),
++        Some(value) => match value.clone().try_into::<T>() {
++            Ok(v) => v,
++            Err(err) => {
++                tracing::warn!(
++                    "invalid `{key}` in {CONFIG_PATH}: {err}, using default"
++                );
++                T::default()
++            }
++        },
++    }
++}
++
 +impl MojoConfig {
 +    pub fn from_str(s: &str) -> Self {
-+        toml::from_str(s).unwrap_or_default()
++        let table: toml::Table = match s.parse() {
++            Ok(t) => t,
++            Err(err) => {
++                tracing::warn!("failed to parse {CONFIG_PATH}: {err}, using defaults");
++                return Self::default();
++            }
++        };
++
++        Self {
++            excluded_users: parse_key(&table, "excluded_users"),
++            freeipa_enabled: parse_key(&table, "freeipa_enabled"),
++        }
 +    }
 +
 +    pub fn load() -> Self {
-+        let contents = std::fs::read_to_string(CONFIG_PATH).unwrap_or_default();
++        let contents = match std::fs::read_to_string(CONFIG_PATH) {
++            Ok(contents) => contents,
++            Err(err) => {
++                tracing::warn!("failed to read {CONFIG_PATH}: {err}, using defaults");
++                return Self::default();
++            }
++        };
 +        Self::from_str(&contents)
 +    }
 +}
@@ -83,5 +115,14 @@ index 0000000..8499a68
 +        let config = MojoConfig::from_str("excluded_users = \"not-a-list\"\n");
 +        assert_eq!(config.excluded_users, Vec::<String>::new());
 +        assert_eq!(config.freeipa_enabled, false);
++    }
++
++    #[test]
++    fn a_bad_key_does_not_discard_a_good_key() {
++        let config = MojoConfig::from_str(
++            "excluded_users = \"not-a-list\"\nfreeipa_enabled = true\n",
++        );
++        assert_eq!(config.excluded_users, Vec::<String>::new());
++        assert_eq!(config.freeipa_enabled, true);
 +    }
 +}
