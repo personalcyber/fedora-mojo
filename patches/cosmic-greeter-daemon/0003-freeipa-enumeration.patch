@@ -43,7 +43,7 @@ new file mode 100644
 index 0000000..cec8f8b
 --- /dev/null
 +++ b/daemon/src/sssd_infopipe.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,253 @@
 +#[derive(Debug)]
 +pub struct SssdError(pub String);
 +
@@ -137,8 +137,30 @@ index 0000000..cec8f8b
 +    })
 +}
 +
++// zbus dispatches method handlers (including get_user_data) on its own
++// executor, outside any tokio runtime, so tokio::time::timeout would panic
++// ("there is no reactor running") if awaited directly from here. Run the
++// fetch on a private single-threaded runtime on its own thread instead.
 +pub async fn list_domain_users() -> Result<Vec<pwd::Passwd>, SssdError> {
-+    with_timeout(DOMAIN_FETCH_TIMEOUT, list_domain_users_uncapped()).await
++    let (tx, rx) = tokio::sync::oneshot::channel();
++    std::thread::Builder::new()
++        .name("sssd-infopipe".to_string())
++        .spawn(move || {
++            let result = match tokio::runtime::Builder::new_current_thread()
++                .enable_all()
++                .build()
++            {
++                Ok(rt) => rt.block_on(with_timeout(
++                    DOMAIN_FETCH_TIMEOUT,
++                    list_domain_users_uncapped(),
++                )),
++                Err(e) => Err(SssdError(format!("failed to start fetch runtime: {e}"))),
++            };
++            let _ = tx.send(result);
++        })
++        .map_err(|e| SssdError(format!("failed to spawn fetch thread: {e}")))?;
++    rx.await
++        .map_err(|_| SssdError("SSSD InfoPipe fetch thread exited without a result".to_string()))?
 +}
 +
 +async fn list_domain_users_uncapped() -> Result<Vec<pwd::Passwd>, SssdError> {
@@ -239,6 +261,33 @@ index 0000000..cec8f8b
 +        let users = collect_users(results);
 +        let names: Vec<_> = users.iter().map(|u| u.name.clone()).collect();
 +        assert_eq!(names, vec!["alice".to_string(), "bob".to_string()]);
++    }
++
++    // zbus dispatches method handlers outside any tokio runtime, so the
++    // domain fetch must not assume a tokio context on the calling thread.
++    fn block_on_without_tokio<F: std::future::Future>(fut: F) -> F::Output {
++        struct ThreadWaker(std::thread::Thread);
++        impl std::task::Wake for ThreadWaker {
++            fn wake(self: std::sync::Arc<Self>) {
++                self.0.unpark();
++            }
++        }
++        let waker = std::task::Waker::from(std::sync::Arc::new(ThreadWaker(std::thread::current())));
++        let mut cx = std::task::Context::from_waker(&waker);
++        let mut fut = std::pin::pin!(fut);
++        loop {
++            if let std::task::Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
++                return out;
++            }
++            std::thread::park();
++        }
++    }
++
++    #[test]
++    fn list_domain_users_does_not_require_a_tokio_runtime() {
++        // No system bus in the test environment, so this is expected to be Err;
++        // the regression being guarded is a panic ("there is no reactor running").
++        let _ = block_on_without_tokio(list_domain_users());
 +    }
 +
 +    #[tokio::test]
