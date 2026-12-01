@@ -1,0 +1,65 @@
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index d978d3f..85d323c 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -82,6 +82,9 @@ impl GreeterProxy {
+                 .collect()
+             };
+ 
++        let mojo_config = mojo_config::MojoConfig::load();
++        let users = filter_excluded(users, &mojo_config.excluded_users);
++
+         let mut user_datas = Vec::new();
+         for user in users {
+             let mut user_data = UserData::from(user.clone());
+@@ -140,3 +143,50 @@ async fn main() -> Result<(), Box<dyn Error>> {
+ 
+     Ok(())
+ }
++
++fn filter_excluded(users: Vec<pwd::Passwd>, excluded: &[String]) -> Vec<pwd::Passwd> {
++    users
++        .into_iter()
++        .filter(|user| !excluded.contains(&user.name))
++        .collect()
++}
++
++#[cfg(test)]
++mod exclusion_tests {
++    use super::filter_excluded;
++
++    fn passwd(name: &str) -> pwd::Passwd {
++        pwd::Passwd {
++            name: name.to_string(),
++            passwd: None,
++            uid: 1000,
++            gid: 1000,
++            gecos: None,
++            dir: format!("/home/{}", name),
++            shell: "/bin/bash".to_string(),
++        }
++    }
++
++    #[test]
++    fn omits_excluded_user_and_keeps_others() {
++        let users = vec![passwd("alice"), passwd("bob"), passwd("carol")];
++        let result = filter_excluded(users, &["bob".to_string()]);
++        let names: Vec<_> = result.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string(), "carol".to_string()]);
++    }
++
++    #[test]
++    fn excluding_everyone_returns_empty_without_panicking() {
++        let users = vec![passwd("alice"), passwd("bob")];
++        let result = filter_excluded(users, &["alice".to_string(), "bob".to_string()]);
++        assert_eq!(result.len(), 0);
++    }
++
++    #[test]
++    fn excluding_a_nonexistent_user_leaves_list_unchanged() {
++        let users = vec![passwd("alice"), passwd("bob")];
++        let result = filter_excluded(users, &["nobody".to_string()]);
++        let names: Vec<_> = result.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string(), "bob".to_string()]);
++    }
++}

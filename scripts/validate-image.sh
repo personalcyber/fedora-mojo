@@ -37,6 +37,38 @@ check "COSMIC greeter is the enabled display manager" \
 check "SDDM absent" \
   "! rpm -q sddm"
 
+# cosmic-greeter-daemon is rebuilt from source (fedora-mojo's FreeIPA listing
+# + local-user exclusion fork); there's no --version flag to check (confirmed:
+# daemon/src/main.rs has no CLI arg parsing). The checksum comparison proves
+# self-consistency with the builder stage's own record; the marker grep
+# proves the mojo fork patch (which reads /etc/cosmic-greeter-mojo.toml) is
+# actually compiled into the binary — confirmed it survives dead-code
+# elimination now that get_user_data() calls MojoConfig::load() (Task 3).
+check "cosmic-greeter-daemon is the fedora-mojo rebuild, not the stock binary" \
+  "[ \"\$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)\" ]"
+
+check "cosmic-greeter-daemon binary contains the mojo config fork marker" \
+  "grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon"
+
+check "cosmic-greeter-daemon binary contains the FreeIPA/InfoPipe fork marker" \
+  "grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon"
+
+# sssd-dbus provides org.freedesktop.sssd.infopipe, which the FreeIPA listing
+# feature calls at runtime. It isn't a direct dependency of anything this
+# image installs explicitly — it only arrives transitively via
+# freeipa-client -> sssd-tools -> sssd-dbus (confirmed with `dnf repoquery
+# --whatrequires sssd-dbus`). If that chain is ever restructured upstream,
+# freeipa_enabled = true becomes a silent no-op (fail-open swallows the
+# resulting D-Bus ServiceUnknown error) rather than a loud failure.
+check "sssd-dbus present (provides org.freedesktop.sssd.infopipe for FreeIPA listing)" \
+  "rpm -q sssd-dbus"
+
+check "cosmic-greeter-mojo.toml default config shipped" \
+  "test -f /etc/cosmic-greeter-mojo.toml"
+
+check "cosmic-greeter-mojo.toml parses and has both expected keys" \
+  "python3 -c \"import tomllib; d = tomllib.load(open('/etc/cosmic-greeter-mojo.toml', 'rb')); assert 'excluded_users' in d; assert 'freeipa_enabled' in d\""
+
 check "ujust command present" \
   "command -v ujust"
 

@@ -1,0 +1,128 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b01dcbb..110c905 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1372,6 +1372,7 @@ dependencies = [
+  "ron",
+  "serde",
+  "tokio",
++ "toml 1.2.2+spec-1.1.0",
+  "tracing",
+  "tracing-journald",
+  "tracing-subscriber",
+diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
+index c4105a1..0d73f65 100644
+--- a/daemon/Cargo.toml
++++ b/daemon/Cargo.toml
+@@ -18,6 +18,7 @@ tracing.workspace = true
+ tracing-journald = { workspace = true, optional = true }
+ color-eyre.workspace = true
+ pwd.workspace = true
++toml = "1"
+ ron.workspace = true
+ serde.workspace = true
+ zbus.workspace = true
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 36589d4..d978d3f 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -1,3 +1,4 @@
++mod mojo_config;
+ use color_eyre::eyre::Context;
+ use cosmic_greeter_daemon::{UserData, UserFilter};
+ use std::error::Error;
+diff --git a/daemon/src/mojo_config.rs b/daemon/src/mojo_config.rs
+new file mode 100644
+index 0000000..93afea5
+--- /dev/null
++++ b/daemon/src/mojo_config.rs
+@@ -0,0 +1,89 @@
++const CONFIG_PATH: &str = "/etc/cosmic-greeter-mojo.toml";
++
++#[derive(Debug, Clone, Default, serde::Deserialize)]
++pub struct MojoConfig {
++    #[serde(default)]
++    pub excluded_users: Vec<String>,
++    #[serde(default)]
++    pub freeipa_enabled: bool,
++}
++
++fn parse_key<T: serde::de::DeserializeOwned + Default>(table: &toml::Table, key: &str) -> T {
++    match table.get(key) {
++        None => T::default(),
++        Some(value) => match value.clone().try_into::<T>() {
++            Ok(v) => v,
++            Err(err) => {
++                tracing::warn!(
++                    "invalid `{key}` in {CONFIG_PATH}: {err}, using default"
++                );
++                T::default()
++            }
++        },
++    }
++}
++
++impl MojoConfig {
++    pub fn from_str(s: &str) -> Self {
++        let table: toml::Table = match s.parse() {
++            Ok(t) => t,
++            Err(err) => {
++                tracing::warn!("failed to parse {CONFIG_PATH}: {err}, using defaults");
++                return Self::default();
++            }
++        };
++
++        Self {
++            excluded_users: parse_key(&table, "excluded_users"),
++            freeipa_enabled: parse_key(&table, "freeipa_enabled"),
++        }
++    }
++
++    pub fn load() -> Self {
++        let contents = match std::fs::read_to_string(CONFIG_PATH) {
++            Ok(contents) => contents,
++            Err(err) => {
++                tracing::warn!("failed to read {CONFIG_PATH}: {err}, using defaults");
++                return Self::default();
++            }
++        };
++        Self::from_str(&contents)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_configured_values() {
++        let config = MojoConfig::from_str(
++            "excluded_users = [\"svc_backup\"]\nfreeipa_enabled = true\n",
++        );
++        assert_eq!(config.excluded_users, vec!["svc_backup".to_string()]);
++        assert_eq!(config.freeipa_enabled, true);
++    }
++
++    #[test]
++    fn defaults_when_keys_absent() {
++        let config = MojoConfig::from_str("");
++        assert_eq!(config.excluded_users, Vec::<String>::new());
++        assert_eq!(config.freeipa_enabled, false);
++    }
++
++    #[test]
++    fn defaults_on_malformed_toml() {
++        let config = MojoConfig::from_str("excluded_users = \"not-a-list\"\n");
++        assert_eq!(config.excluded_users, Vec::<String>::new());
++        assert_eq!(config.freeipa_enabled, false);
++    }
++
++    #[test]
++    fn a_bad_key_does_not_discard_a_good_key() {
++        let config = MojoConfig::from_str(
++            "excluded_users = \"not-a-list\"\nfreeipa_enabled = true\n",
++        );
++        assert_eq!(config.excluded_users, Vec::<String>::new());
++        assert_eq!(config.freeipa_enabled, true);
++    }
++}

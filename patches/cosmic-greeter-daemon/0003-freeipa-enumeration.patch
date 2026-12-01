@@ -1,0 +1,250 @@
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 85d323c..79bb59e 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -1,4 +1,5 @@
+ mod mojo_config;
++mod sssd_infopipe;
+ use color_eyre::eyre::Context;
+ use cosmic_greeter_daemon::{UserData, UserFilter};
+ use std::error::Error;
+@@ -85,13 +86,26 @@ impl GreeterProxy {
+         let mojo_config = mojo_config::MojoConfig::load();
+         let users = filter_excluded(users, &mojo_config.excluded_users);
+ 
++        // Domain users (added below) never have a local home directory or
++        // local account to run_as_user against, so track which UIDs are
++        // actually local before merging in any FreeIPA/SSSD users.
++        let local_uids: std::collections::HashSet<u32> = users.iter().map(|u| u.uid).collect();
++
++        let users = if mojo_config.freeipa_enabled {
++            sssd_infopipe::apply_domain_result(users, sssd_infopipe::list_domain_users().await)
++        } else {
++            users
++        };
++
+         let mut user_datas = Vec::new();
+         for user in users {
+             let mut user_data = UserData::from(user.clone());
+ 
+-            //IMPORTANT: Assume the identity of the user to ensure we don't read user file data as root
+-            run_as_user(&user, || user_data.load_config_as_user())
+-                .map_err(|err| GreeterError::RunAsUser(err.to_string()))?;
++            if local_uids.contains(&user.uid) {
++                //IMPORTANT: Assume the identity of the user to ensure we don't read user file data as root
++                run_as_user(&user, || user_data.load_config_as_user())
++                    .map_err(|err| GreeterError::RunAsUser(err.to_string()))?;
++            }
+ 
+             user_datas.push(user_data);
+         }
+diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
+new file mode 100644
+index 0000000..cec8f8b
+--- /dev/null
++++ b/daemon/src/sssd_infopipe.rs
+@@ -0,0 +1,204 @@
++#[derive(Debug)]
++pub struct SssdError(pub String);
++
++impl std::fmt::Display for SssdError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "{}", self.0)
++    }
++}
++
++impl std::error::Error for SssdError {}
++
++const INFOPIPE_DEST: &str = "org.freedesktop.sssd.infopipe";
++const USERS_PATH: &str = "/org/freedesktop/sssd/infopipe/Users";
++const USERS_IFACE: &str = "org.freedesktop.sssd.infopipe.Users";
++const USER_IFACE: &str = "org.freedesktop.sssd.infopipe.Users.User";
++
++// Bounds how long the greeter will wait on SSSD InfoPipe before failing open
++// to local-only users. zbus's Proxy::call/get_property have no reply
++// deadline of their own, and the frontend calls get_user_data() before
++// constructing its UI — an unbounded hang here means no UI is ever built,
++// not just a missing domain-user list.
++const DOMAIN_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
++
++// Caps how many domain users a single wildcard ListByName query can return,
++// so one very large domain can't make the greeter's user list unbounded.
++const MAX_DOMAIN_USERS: u32 = 1000;
++
++async fn with_timeout<F, T>(duration: std::time::Duration, fut: F) -> Result<T, SssdError>
++where
++    F: std::future::Future<Output = Result<T, SssdError>>,
++{
++    match tokio::time::timeout(duration, fut).await {
++        Ok(result) => result,
++        Err(_) => Err(SssdError(format!(
++            "timed out after {duration:?} waiting for SSSD InfoPipe"
++        ))),
++    }
++}
++
++fn collect_users(results: Vec<Result<pwd::Passwd, SssdError>>) -> Vec<pwd::Passwd> {
++    results
++        .into_iter()
++        .filter_map(|r| match r {
++            Ok(user) => Some(user),
++            Err(err) => {
++                tracing::warn!("skipping unreadable SSSD InfoPipe user entry: {err}");
++                None
++            }
++        })
++        .collect()
++}
++
++async fn fetch_user(
++    connection: &zbus::Connection,
++    path: zbus::OwnedObjectPath,
++) -> Result<pwd::Passwd, SssdError> {
++    let user_proxy = zbus::Proxy::new(connection, INFOPIPE_DEST, path, USER_IFACE)
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++
++    let name: String = user_proxy
++        .get_property("name")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let uid: u32 = user_proxy
++        .get_property("uidNumber")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let gid: u32 = user_proxy
++        .get_property("gidNumber")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let home: String = user_proxy
++        .get_property("homeDirectory")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let shell: String = user_proxy
++        .get_property("loginShell")
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++    let gecos: String = user_proxy.get_property("gecos").await.unwrap_or_default();
++
++    Ok(pwd::Passwd {
++        name,
++        passwd: None,
++        uid,
++        gid,
++        gecos: Some(gecos),
++        dir: home,
++        shell,
++    })
++}
++
++pub async fn list_domain_users() -> Result<Vec<pwd::Passwd>, SssdError> {
++    with_timeout(DOMAIN_FETCH_TIMEOUT, list_domain_users_uncapped()).await
++}
++
++async fn list_domain_users_uncapped() -> Result<Vec<pwd::Passwd>, SssdError> {
++    let connection = zbus::Connection::system()
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++
++    let users_proxy = zbus::Proxy::new(&connection, INFOPIPE_DEST, USERS_PATH, USERS_IFACE)
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++
++    let paths: Vec<zbus::OwnedObjectPath> = users_proxy
++        .call("ListByName", &("*", MAX_DOMAIN_USERS))
++        .await
++        .map_err(|e| SssdError(e.to_string()))?;
++
++    let mut results = Vec::with_capacity(paths.len());
++    for path in paths {
++        results.push(fetch_user(&connection, path).await);
++    }
++
++    Ok(collect_users(results))
++}
++
++pub fn merge_users(local: Vec<pwd::Passwd>, domain: Vec<pwd::Passwd>) -> Vec<pwd::Passwd> {
++    let local_names: std::collections::HashSet<String> =
++        local.iter().map(|u| u.name.clone()).collect();
++    let mut merged = local;
++    merged.extend(domain.into_iter().filter(|u| !local_names.contains(&u.name)));
++    merged
++}
++
++/// Applies the result of a domain-user fetch to the local list: merges on
++/// success, falls back to local-only (logging a warning) on any error.
++/// Pure and synchronous so it is unit-testable without a real D-Bus call.
++pub fn apply_domain_result(
++    local: Vec<pwd::Passwd>,
++    domain_result: Result<Vec<pwd::Passwd>, SssdError>,
++) -> Vec<pwd::Passwd> {
++    match domain_result {
++        Ok(domain) => merge_users(local, domain),
++        Err(err) => {
++            tracing::warn!("failed to list FreeIPA/SSSD domain users, falling back to local users only: {err}");
++            local
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn passwd(name: &str, uid: u32) -> pwd::Passwd {
++        pwd::Passwd {
++            name: name.to_string(),
++            passwd: None,
++            uid,
++            gid: uid,
++            gecos: None,
++            dir: format!("/home/{}", name),
++            shell: "/bin/bash".to_string(),
++        }
++    }
++
++    #[test]
++    fn merges_distinct_local_and_domain_users() {
++        let local = vec![passwd("alice", 1000)];
++        let domain = vec![passwd("jennifer", 1714200005)];
++        let merged = merge_users(local, domain);
++        let names: Vec<_> = merged.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string(), "jennifer".to_string()]);
++    }
++
++    #[test]
++    fn local_wins_on_name_collision_with_domain() {
++        let local = vec![passwd("jsmith", 1000)];
++        let domain = vec![passwd("jsmith", 1714200010)];
++        let merged = merge_users(local, domain);
++        assert_eq!(merged.len(), 1);
++        assert_eq!(merged[0].uid, 1000);
++    }
++
++    #[test]
++    fn falls_back_to_local_only_on_domain_fetch_error() {
++        let local = vec![passwd("alice", 1000)];
++        let result = apply_domain_result(local, Err(SssdError("domain unreachable".to_string())));
++        let names: Vec<_> = result.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string()]);
++    }
++
++    #[test]
++    fn skips_unreadable_entries_without_discarding_the_rest() {
++        let results = vec![
++            Ok(passwd("alice", 1000)),
++            Err(SssdError("bad entry".to_string())),
++            Ok(passwd("bob", 1001)),
++        ];
++        let users = collect_users(results);
++        let names: Vec<_> = users.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string(), "bob".to_string()]);
++    }
++
++    #[tokio::test]
++    async fn with_timeout_converts_elapsed_into_sssd_error() {
++        let never = std::future::pending::<Result<Vec<pwd::Passwd>, SssdError>>();
++        let result = with_timeout(std::time::Duration::from_millis(20), never).await;
++        assert!(result.is_err());
++    }
++}

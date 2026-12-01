@@ -4,3 +4,6 @@
 
 # bootc-image-builder output (ISOs, disk images, manifests).
 /output/
+
+# superpowers plan-execution scratch (ledgers, briefs, review packages).
+/.superpowers/

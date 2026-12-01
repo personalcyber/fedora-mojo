@@ -39,12 +39,110 @@ COPY policies.yaml /tmp/policies.yaml
 RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-policies.json && \
     python3 -c "import json; d = json.load(open('/tmp/raw-policies.json')); json.dump({'policies': d['policies']['values']}, open('/tmp/policies.json', 'w'), indent=2, sort_keys=True)"
 
+# Build-time-only stage that rebuilds cosmic-greeter-daemon from the exact
+# source Fedora 45 ships (dnf download --source), so the final image's binary
+# is a drop-in replacement carrying our FreeIPA/exclusion patch on top —
+# see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md for
+# why only this one daemon binary is rebuilt (the GUI frontend is untouched)
+# and why enumeration lives in GreeterProxy::get_user_data(), not
+# AccountsService D-Bus as initially assumed.
+#
+# The SRPM is checksum-pinned to the exact NEVRA this image's base
+# (quay.io/fedora-ostree-desktops/cosmic-atomic:45) ships — verified
+# directly, both match cosmic-greeter-1.12.0-1.fc45. If Fedora ships a newer
+# build before this pin is bumped, the checksum check below fails the build
+# loudly rather than silently rebuilding against a mismatched version.
+#
+# Built from the workspace root (not `daemon/` alone): the daemon crate's
+# Cargo.toml uses `workspace = true` dependencies, so standalone resolution
+# would fail; `-p cosmic-greeter-daemon` still compiles only the daemon's own
+# dependency subgraph, not the GUI frontend's (libcosmic, iced, iCU, etc.).
+# `vendor-config-1.12.0.toml` (Fedora's own vendored-deps config, from the
+# same SRPM) is installed as `.cargo/config.toml` so cargo resolves from the
+# bundled `vendor/` tree instead of the network — this build has no
+# guaranteed network access inside the cargo step itself.
+FROM registry.fedoraproject.org/fedora:45 AS cosmic-greeter-daemon-builder
+RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+      gcc gcc-c++ systemd-devel dbus-devel libinput-devel && dnf clean all
+COPY patches/cosmic-greeter-daemon/ /tmp/patches/
+RUN set -eu; \
+    cd /tmp; \
+    dnf download --source cosmic-greeter-1.12.0-1.fc45; \
+    echo '24ee4635f1749348128b02d9670ab021e1868a1a00b0fa22ba9c73e45c1c1ba6  cosmic-greeter-1.12.0-1.fc45.src.rpm' | sha256sum -c -; \
+    mkdir extracted && cd extracted; \
+    rpm2cpio ../cosmic-greeter-1.12.0-1.fc45.src.rpm | cpio -idm; \
+    mkdir src; \
+    tar xzf cosmic-greeter-1.12.0.tar.gz -C src --strip-components=1; \
+    tar xzf vendor-1.12.0.tar.gz -C src; \
+    mkdir -p src/.cargo; \
+    cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
+    cd src; \
+    patch_count=0; \
+    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
+    echo "$patch_count" > /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    cargo test --release --offline -p cosmic-greeter-daemon; \
+    cargo build --release --offline -p cosmic-greeter-daemon; \
+    sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
+
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
 LABEL org.opencontainers.image.title="fedora-mojo" \
       org.opencontainers.image.description="Custom Fedora Atomic build with FreeIPA"
 
 RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
+
+# Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
+# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+#
+# Guards against a silent downgrade: the builder stage is pinned to
+# cosmic-greeter-1.12.0-1.fc45's SRPM, but this final stage's base image tag
+# (quay.io/fedora-ostree-desktops/cosmic-atomic:45) is a moving target — if
+# Fedora ships a newer cosmic-greeter build under that same "45" tag before
+# the builder pin is bumped, blindly overwriting the stock binary would
+# silently *downgrade* the running daemon to the older pinned source. The
+# version check below fails the build loudly instead; bump both pins
+# together when Fedora updates cosmic-greeter.
+#
+# The sha256 sidecar (installed next to the binary, not under /usr/bin) lets
+# scripts/validate-image.sh prove the binary running on a booted image is
+# actually this rebuild — there is no --version flag to check (confirmed: no
+# CLI arg parsing at all in daemon/src/main.rs). Captured before the COPY so
+# the post-COPY check can also prove an actual replacement happened, not
+# just a self-consistent-with-itself hash (comparing against a hash baked in
+# the same build step this binary came from would be tautological on its
+# own).
+RUN set -eu; \
+    rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-greeter > /tmp/cosmic-greeter-stock-version.txt; \
+    test -s /tmp/cosmic-greeter-stock-version.txt; \
+    sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon-stock.sha256; \
+    test -s /tmp/cosmic-greeter-daemon-stock.sha256
+COPY --from=cosmic-greeter-daemon-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
+COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
+COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
+RUN set -eu; \
+    patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
+    [ "$patch_count" -eq 3 ] || { echo "Expected exactly 3 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
+    [ -n "$stock_version" ] || { echo "stock cosmic-greeter version capture was empty"; exit 1; }; \
+    [ "$stock_version" = "1.12.0-1.fc45" ] || { echo "Base image ships cosmic-greeter $stock_version, builder stage is pinned to 1.12.0-1.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }; \
+    test -f /usr/bin/cosmic-greeter-daemon; \
+    expected="$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)"; \
+    [ -n "$expected" ] || { echo "builder-stage checksum sidecar was empty"; exit 1; }; \
+    actual="$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)"; \
+    [ "$expected" = "$actual" ] || { echo "cosmic-greeter-daemon checksum mismatch after COPY"; exit 1; }; \
+    stock="$(cat /tmp/cosmic-greeter-daemon-stock.sha256)"; \
+    [ -n "$stock" ] || { echo "stock cosmic-greeter-daemon checksum capture was empty"; exit 1; }; \
+    [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
+    grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no mojo-config marker — the fork patch did not actually land in this binary"; exit 1; }; \
+    grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no FreeIPA/InfoPipe marker — patch 0003 did not actually land in this binary"; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
+
+# Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
+# for the keys this is admin-editable TOML, not greetd's own
+# /etc/greetd/cosmic-greeter.toml, which is unrelated — see
+# docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+COPY conf/cosmic-greeter-mojo/cosmic-greeter-mojo.toml /etc/cosmic-greeter-mojo.toml
 
 # Brand the boot splash: a script-based Plymouth theme showing the
 # Fedora Mojo spark mark (pulsing) and wordmark, set as the default and
