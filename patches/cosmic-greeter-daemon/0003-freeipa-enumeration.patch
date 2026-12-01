@@ -1,5 +1,5 @@
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index 85d323c..79bb59e 100644
+index 85d323c..040d9c9 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
 @@ -1,4 +1,5 @@
@@ -8,21 +8,23 @@ index 85d323c..79bb59e 100644
  use color_eyre::eyre::Context;
  use cosmic_greeter_daemon::{UserData, UserFilter};
  use std::error::Error;
-@@ -85,13 +86,26 @@ impl GreeterProxy {
-         let mojo_config = mojo_config::MojoConfig::load();
-         let users = filter_excluded(users, &mojo_config.excluded_users);
+@@ -83,15 +84,28 @@ impl GreeterProxy {
+             };
  
-+        // Domain users (added below) never have a local home directory or
-+        // local account to run_as_user against, so track which UIDs are
-+        // actually local before merging in any FreeIPA/SSSD users.
-+        let local_uids: std::collections::HashSet<u32> = users.iter().map(|u| u.uid).collect();
+         let mojo_config = mojo_config::MojoConfig::load();
++
++        // Domain users never get run_as_user: merge_users drops any domain entry
++        // whose name matches a local account, so a name in this set is local.
++        let local_names: std::collections::HashSet<String> =
++            users.iter().map(|u| u.name.clone()).collect();
 +
 +        let users = if mojo_config.freeipa_enabled {
 +            sssd_infopipe::apply_domain_result(users, sssd_infopipe::list_domain_users().await)
 +        } else {
 +            users
 +        };
-+
+         let users = filter_excluded(users, &mojo_config.excluded_users);
+ 
          let mut user_datas = Vec::new();
          for user in users {
              let mut user_data = UserData::from(user.clone());
@@ -30,7 +32,7 @@ index 85d323c..79bb59e 100644
 -            //IMPORTANT: Assume the identity of the user to ensure we don't read user file data as root
 -            run_as_user(&user, || user_data.load_config_as_user())
 -                .map_err(|err| GreeterError::RunAsUser(err.to_string()))?;
-+            if local_uids.contains(&user.uid) {
++            if local_names.contains(&user.name) {
 +                //IMPORTANT: Assume the identity of the user to ensure we don't read user file data as root
 +                run_as_user(&user, || user_data.load_config_as_user())
 +                    .map_err(|err| GreeterError::RunAsUser(err.to_string()))?;
@@ -38,6 +40,23 @@ index 85d323c..79bb59e 100644
  
              user_datas.push(user_data);
          }
+@@ -175,6 +189,16 @@ mod exclusion_tests {
+         assert_eq!(names, vec!["alice".to_string(), "carol".to_string()]);
+     }
+ 
++    #[test]
++    fn excluded_name_stays_hidden_when_a_domain_user_carries_it() {
++        let local = vec![passwd("alice")];
++        let domain = vec![passwd("jsmith")];
++        let merged = super::sssd_infopipe::merge_users(local, domain);
++        let visible = filter_excluded(merged, &["jsmith".to_string()]);
++        let names: Vec<_> = visible.iter().map(|u| u.name.clone()).collect();
++        assert_eq!(names, vec!["alice".to_string()]);
++    }
++
+     #[test]
+     fn excluding_everyone_returns_empty_without_panicking() {
+         let users = vec![passwd("alice"), passwd("bob")];
 diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
 new file mode 100644
 index 0000000..cec8f8b
