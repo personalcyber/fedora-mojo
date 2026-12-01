@@ -12,10 +12,5 @@ excluded_users = []
 # Show FreeIPA/SSSD domain users on the login screen, enumerated live via
 # SSSD's InfoPipe D-Bus interface (bounded by a 5-second timeout; the
 # greeter falls back to local users only if the domain is unreachable or
-# slow, rather than blocking login). NOTE: this path has been verified
-# against live SSSD InfoPipe D-Bus calls (busctl introspection + manual
-# property reads) but not yet run end-to-end against a real booted greeter
-# screen on a disposable test machine — see
-# https://github.com/personalcyber/fedora-mojo/issues/37. Confirm that
-# before relying on this in production.
+# slow, rather than blocking login). Verified end-to-end on a booted greeter.
 freeipa_enabled = false
