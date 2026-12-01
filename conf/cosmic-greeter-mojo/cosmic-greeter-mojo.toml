@@ -1,0 +1,15 @@
+# fedora-mojo cosmic-greeter fork settings.
+#
+# Read directly by the forked cosmic-greeter-daemon (not by greetd or the
+# stock cosmic-greeter package). Both keys are optional; a missing or
+# malformed file is treated as the defaults shown below.
+
+# Usernames to hide from the login screen's user list. The account still
+# exists and can still log in by typing its username manually — this only
+# affects what's displayed.
+excluded_users = []
+
+# Show FreeIPA/SSSD domain users on the login screen, enumerated live via
+# SSSD's InfoPipe D-Bus interface. If the domain is unreachable, the greeter
+# falls back to local users only rather than blocking login.
+freeipa_enabled = false

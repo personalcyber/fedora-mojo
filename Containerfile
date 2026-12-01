@@ -77,7 +77,9 @@ RUN set -eu; \
     mkdir -p src/.cargo; \
     cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
     cd src; \
-    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; done; \
+    patch_count=0; \
+    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
+    echo "$patch_count" > /tmp/cosmic-greeter-daemon-patch-count.txt; \
     cargo build --release --offline -p cosmic-greeter-daemon; \
     sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
 
@@ -108,20 +110,42 @@ RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-so
 # just a self-consistent-with-itself hash (comparing against a hash baked in
 # the same build step this binary came from would be tautological on its
 # own).
-RUN rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-greeter > /tmp/cosmic-greeter-stock-version.txt; \
-    sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon-stock.sha256
+RUN set -eu; \
+    rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-greeter > /tmp/cosmic-greeter-stock-version.txt; \
+    test -s /tmp/cosmic-greeter-stock-version.txt; \
+    sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon-stock.sha256; \
+    test -s /tmp/cosmic-greeter-daemon-stock.sha256
 COPY --from=cosmic-greeter-daemon-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
 COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
+COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
 RUN set -eu; \
+    patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
+    [ "$patch_count" -ge 1 ] || { echo "No patches applied to cosmic-greeter-daemon — this build would silently ship the stock, unpatched daemon instead of the FreeIPA/exclusion fork."; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
     stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
+    [ -n "$stock_version" ] || { echo "stock cosmic-greeter version capture was empty"; exit 1; }; \
     [ "$stock_version" = "1.12.0-1.fc45" ] || { echo "Base image ships cosmic-greeter $stock_version, builder stage is pinned to 1.12.0-1.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }; \
     test -f /usr/bin/cosmic-greeter-daemon; \
     expected="$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)"; \
+    [ -n "$expected" ] || { echo "builder-stage checksum sidecar was empty"; exit 1; }; \
     actual="$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)"; \
     [ "$expected" = "$actual" ] || { echo "cosmic-greeter-daemon checksum mismatch after COPY"; exit 1; }; \
     stock="$(cat /tmp/cosmic-greeter-daemon-stock.sha256)"; \
+    [ -n "$stock" ] || { echo "stock cosmic-greeter-daemon checksum capture was empty"; exit 1; }; \
     [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
+# NOTE: no marker-string grep here yet — as of Task 2, MojoConfig/CONFIG_PATH
+# aren't called from any live code path (get_user_data() doesn't call
+# MojoConfig::load() until Task 3), so the linker dead-code-eliminates the
+# "/etc/cosmic-greeter-mojo.toml" string entirely (confirmed directly: a
+# release build of Task 2's code alone has no such string in the binary). A
+# marker-grep check belongs with the task that actually wires MojoConfig in.
+
+# Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
+# for the keys this is admin-editable TOML, not greetd's own
+# /etc/greetd/cosmic-greeter.toml, which is unrelated — see
+# docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+COPY conf/cosmic-greeter-mojo/cosmic-greeter-mojo.toml /etc/cosmic-greeter-mojo.toml
 
 # Brand the boot splash: a script-based Plymouth theme showing the
 # Fedora Mojo spark mark (pulsing) and wordmark, set as the default and
