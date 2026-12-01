@@ -53,6 +53,9 @@ check "cosmic-greeter-daemon binary contains the mojo config fork marker" \
 check "cosmic-greeter-mojo.toml default config shipped" \
   "test -f /etc/cosmic-greeter-mojo.toml"
 
+check "cosmic-greeter-mojo.toml parses and has both expected keys" \
+  "python3 -c \"import tomllib; d = tomllib.load(open('/etc/cosmic-greeter-mojo.toml', 'rb')); assert 'excluded_users' in d; assert 'freeipa_enabled' in d\""
+
 check "ujust command present" \
   "command -v ujust"
 
