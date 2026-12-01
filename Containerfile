@@ -77,7 +77,7 @@ RUN set -eu; \
     mkdir -p src/.cargo; \
     cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
     cd src; \
-    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 < "$p"; done; \
+    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; done; \
     cargo build --release --offline -p cosmic-greeter-daemon; \
     sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
 
@@ -90,17 +90,38 @@ RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-so
 
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
 # local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+#
+# Guards against a silent downgrade: the builder stage is pinned to
+# cosmic-greeter-1.12.0-1.fc45's SRPM, but this final stage's base image tag
+# (quay.io/fedora-ostree-desktops/cosmic-atomic:45) is a moving target — if
+# Fedora ships a newer cosmic-greeter build under that same "45" tag before
+# the builder pin is bumped, blindly overwriting the stock binary would
+# silently *downgrade* the running daemon to the older pinned source. The
+# version check below fails the build loudly instead; bump both pins
+# together when Fedora updates cosmic-greeter.
+#
 # The sha256 sidecar (installed next to the binary, not under /usr/bin) lets
 # scripts/validate-image.sh prove the binary running on a booted image is
-# actually this rebuild, not the stock one — there is no --version flag to
-# check (confirmed: no CLI arg parsing at all in daemon/src/main.rs).
+# actually this rebuild — there is no --version flag to check (confirmed: no
+# CLI arg parsing at all in daemon/src/main.rs). Captured before the COPY so
+# the post-COPY check can also prove an actual replacement happened, not
+# just a self-consistent-with-itself hash (comparing against a hash baked in
+# the same build step this binary came from would be tautological on its
+# own).
+RUN rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-greeter > /tmp/cosmic-greeter-stock-version.txt; \
+    sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon-stock.sha256
 COPY --from=cosmic-greeter-daemon-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
 COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
 RUN set -eu; \
+    stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
+    [ "$stock_version" = "1.12.0-1.fc45" ] || { echo "Base image ships cosmic-greeter $stock_version, builder stage is pinned to 1.12.0-1.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }; \
     test -f /usr/bin/cosmic-greeter-daemon; \
     expected="$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)"; \
     actual="$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)"; \
-    [ "$expected" = "$actual" ] || { echo "cosmic-greeter-daemon checksum mismatch after COPY"; exit 1; }
+    [ "$expected" = "$actual" ] || { echo "cosmic-greeter-daemon checksum mismatch after COPY"; exit 1; }; \
+    stock="$(cat /tmp/cosmic-greeter-daemon-stock.sha256)"; \
+    [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
 
 # Brand the boot splash: a script-based Plymouth theme showing the
 # Fedora Mojo spark mark (pulsing) and wordmark, set as the default and

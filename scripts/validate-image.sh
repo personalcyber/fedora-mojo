@@ -41,6 +41,12 @@ check "SDDM absent" \
 # + local-user exclusion fork); there's no --version flag to check (confirmed:
 # daemon/src/main.rs has no CLI arg parsing), so this compares the installed
 # binary's checksum against the sidecar the builder stage wrote alongside it.
+# This alone only proves self-consistency with our own build record, not that
+# a real patch landed (the Containerfile separately asserts the installed
+# binary differs from the stock one it replaced, at build time) — once a real
+# patch exists (Task 2+), strengthen this to grep the binary for a
+# patch-introduced marker (e.g. the mojo config path) instead of relying on
+# the checksum alone.
 check "cosmic-greeter-daemon is the fedora-mojo rebuild, not the stock binary" \
   "[ \"\$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)\" ]"
 
