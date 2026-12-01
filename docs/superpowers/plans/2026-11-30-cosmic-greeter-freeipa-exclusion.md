@@ -104,18 +104,8 @@ Note: `excluded_users`/`freeipa_enabled` aren't called from any live code path y
 - Consumes: `MojoConfig.excluded_users: Vec<String>` from Task 2.
 - Produces: `filter_excluded(users: Vec<pwd::Passwd>, excluded: &[String]) -> Vec<pwd::Passwd>` — Task 4 must call this (or compose it into the same filter chain) before converting to `UserData`, and must add domain users *after* this filter runs (domain users are never subject to local exclusion — Review Focus item on collision already covers the inverse case).
 
-- [ ] **Step 1: Write the failing test** for `filter_excluded`: given a `Vec<pwd::Passwd>` including one entry whose `.name` matches an entry in `excluded`, assert the returned list omits it and retains all others, case-sensitively (NSS usernames are case-sensitive on this system).
-- [ ] **Step 2: Write a second failing test** covering the Review Focus edge case: `excluded` lists every name in the input (or a name not present at all) — assert `filter_excluded` returns an empty (or unchanged) list without panicking.
-- [ ] **Step 3: Run tests to verify they fail.**
-- [ ] **Step 4: Implement `filter_excluded`** as a pure function over `Vec<pwd::Passwd>`.
-- [ ] **Step 5: Wire `filter_excluded` into `get_user_data()`**: after `pwd::Passwd::iter().filter(|user| user_filter.filter(user))`, apply `filter_excluded` with `MojoConfig::load().excluded_users` before the `UserData::from` conversion loop.
-- [ ] **Step 6: Run tests to verify they pass.**
-- [ ] **Step 7: Commit**
-
-```bash
-git add patches/cosmic-greeter-daemon/0002-exclude-local-users.patch
-git commit -m "feat: hide excluded local users from the greeter's user list"
-```
+- [x] **Step 1-6:** Done in the scratch dev checkout. RED confirmed (`todo!()` panicked on all 3 tests), then GREEN with all 3 tests (the two planned plus a third, "excluding a nonexistent user leaves the list unchanged", for extra coverage of the Review Focus edge case). `filter_excluded` wired into `get_user_data()` right after the existing `UserFilter` filter, before the `UserData::from` conversion loop.
+- [x] **Step 7: Commit** — `patches/cosmic-greeter-daemon/0002-exclude-local-users.patch` generated via `git diff` on top of patch 0001's committed state in the scratch checkout; verified both patches apply cleanly in sequence against a fresh pristine extraction. Confirmed directly that `MojoConfig`/the config-path string now survive dead-code elimination (Task 2's deferred marker-grep checks re-added to `Containerfile` and `validate-image.sh` here, since this is the task that makes them live). Full image rebuild + `validate-image.sh` green, including the marker check. Commit de8882d.
 
 ---
 
