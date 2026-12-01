@@ -39,14 +39,16 @@ check "SDDM absent" \
 
 # cosmic-greeter-daemon is rebuilt from source (fedora-mojo's FreeIPA listing
 # + local-user exclusion fork); there's no --version flag to check (confirmed:
-# daemon/src/main.rs has no CLI arg parsing), so this compares the installed
-# binary's checksum against the sidecar the builder stage wrote alongside it.
-# No marker-string grep yet: as of Task 2, MojoConfig isn't called from any
-# live code path (get_user_data() doesn't call MojoConfig::load() until Task
-# 3), so the config-path string is dead-code-eliminated from the release
-# binary (confirmed directly) — add a marker check once Task 3/4 wires it in.
+# daemon/src/main.rs has no CLI arg parsing). The checksum comparison proves
+# self-consistency with the builder stage's own record; the marker grep
+# proves the mojo fork patch (which reads /etc/cosmic-greeter-mojo.toml) is
+# actually compiled into the binary — confirmed it survives dead-code
+# elimination now that get_user_data() calls MojoConfig::load() (Task 3).
 check "cosmic-greeter-daemon is the fedora-mojo rebuild, not the stock binary" \
   "[ \"\$(sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256)\" ]"
+
+check "cosmic-greeter-daemon binary contains the mojo config fork marker" \
+  "grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon"
 
 check "cosmic-greeter-mojo.toml default config shipped" \
   "test -f /etc/cosmic-greeter-mojo.toml"

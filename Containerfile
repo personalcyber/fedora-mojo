@@ -133,13 +133,8 @@ RUN set -eu; \
     stock="$(cat /tmp/cosmic-greeter-daemon-stock.sha256)"; \
     [ -n "$stock" ] || { echo "stock cosmic-greeter-daemon checksum capture was empty"; exit 1; }; \
     [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
+    grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no mojo-config marker — the fork patch did not actually land in this binary"; exit 1; }; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
-# NOTE: no marker-string grep here yet — as of Task 2, MojoConfig/CONFIG_PATH
-# aren't called from any live code path (get_user_data() doesn't call
-# MojoConfig::load() until Task 3), so the linker dead-code-eliminates the
-# "/etc/cosmic-greeter-mojo.toml" string entirely (confirmed directly: a
-# release build of Task 2's code alone has no such string in the binary). A
-# marker-grep check belongs with the task that actually wires MojoConfig in.
 
 # Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
 # for the keys this is admin-editable TOML, not greetd's own
