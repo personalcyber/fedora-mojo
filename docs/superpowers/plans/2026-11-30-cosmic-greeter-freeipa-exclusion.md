@@ -4,7 +4,7 @@
 
 **Goal:** Fork `cosmic-greeter-daemon` (only — the GUI frontend crate is untouched) so the COSMIC login screen (a) lists FreeIPA/SSSD domain users alongside local users, and (b) hides a configurable list of local accounts from the displayed list. Auth behavior is unchanged: any valid username, listed or not, local or domain, can still log in via greetd/PAM.
 
-**Architecture:** Add a new Rust-toolchain builder stage to the `Containerfile` that fetches the exact source Fedora 45's `cosmic-atomic` image ships for `cosmic-greeter` (`dnf download --source`), applies a small patch to the daemon's AccountsService-backed user-enumeration code, and rebuilds just the daemon binary. The final image stage `COPY --from=` the patched binary over the stock one, matching the existing `alsa-ucm-conf-cros` builder-stage pattern already in this Containerfile. New behavior is driven by two new keys appended to the existing `/etc/greetd/cosmic-greeter.toml`: `excluded_users` (list of usernames to drop from the daemon's enumerated list) and `freeipa_enabled` (bool, gates the SSSD InfoPipe query). FreeIPA users are fetched live via SSSD's `org.freedesktop.sssd.infopipe` D-Bus interface on every daemon start, merged into the same list structure already fed to the frontend, and the fetch fails open (local users only) if SSSD/the IPA server is unreachable.
+**Architecture:** Add a new Rust-toolchain builder stage to the `Containerfile` that fetches the exact source Fedora 45's `cosmic-atomic` image ships for `cosmic-greeter` (`dnf download --source`), applies a small patch to `daemon/src/main.rs`'s `GreeterProxy::get_user_data()` — the D-Bus method (`com.system76.CosmicGreeter`/`GetUserData`) that enumerates users via `pwd::Passwd::iter()` (libc/NSS `getpwent`, confirmed by reading the real upstream source — **not** AccountsService D-Bus, correcting an earlier assumption) — and rebuilds just the daemon binary. The final image stage `COPY --from=` the patched binary over the stock one, matching the existing `alsa-ucm-conf-cros` builder-stage pattern already in this Containerfile. New behavior is driven by two new keys in a new system config file the daemon reads directly, `/etc/cosmic-greeter-mojo.toml` (see Task 1 findings note for why the originally-assumed `/etc/greetd/cosmic-greeter.toml` turned out to be greetd's own unrelated launch config): `excluded_users` (list of usernames to drop from the daemon's enumerated list) and `freeipa_enabled` (bool, gates the SSSD InfoPipe query). FreeIPA users are fetched live via SSSD's `org.freedesktop.sssd.infopipe` D-Bus interface on every daemon start, converted into synthetic `pwd::Passwd` values and merged into the same `UserData` list already fed to the frontend, and the fetch fails open (local users only) if SSSD/the IPA server is unreachable.
 
 **Tech Stack:** Rust (cargo, the daemon's existing `zbus`/`accounts-service` D-Bus dependencies), Fedora SRPM/`dnf download --source`, Podman/`Containerfile` multi-stage build, TOML config.
 
@@ -22,7 +22,7 @@
 - Base image: `quay.io/fedora-ostree-desktops/cosmic-atomic:45` (do not bump as part of this work).
 - Upstream source must be Fedora 45's exact shipped SRPM for `cosmic-greeter` (via `dnf download --source cosmic-greeter`), not a fresh clone of `pop-os/cosmic-greeter` — the rebuilt binary must drop in as a replacement for the one Fedora's `cosmic-atomic:45` image already ships.
 - No change to greetd, PAM, or any auth path. No change to the frontend/GUI crate.
-- Config keys live in the existing `/etc/greetd/cosmic-greeter.toml`, not a new file.
+- Config keys live in a new, dedicated system config file read directly by the daemon, `/etc/cosmic-greeter-mojo.toml` — NOT `/etc/greetd/cosmic-greeter.toml`, which is greetd's own session-launch config (vt/service/default_session) and is never read by `cosmic-greeter-daemon` (corrected during Task 1 — see findings note).
 - Follow this repo's pinned-commit discipline for anything fetched in the Containerfile (exact tag/commit + checksum, per the `alsa-ucm-conf-cros` and `ffpolicy` stages already in the file).
 - Document the new config keys and the fork's existence in `GLOSSARY.md` and a new ADR under `docs/adr/`, per `docs/agents/domain.md`.
 
@@ -77,22 +77,23 @@ git commit -m "build: rebuild cosmic-greeter-daemon from Fedora's pinned source 
 ### Task 2: Add and wire the two new config keys
 
 **Files:**
-- Modify: the daemon's config-parsing source file (exact path from Task 1's findings note) — add `excluded_users: Vec<String>` (default: empty) and `freeipa_enabled: bool` (default: `false`) fields to the config struct, both optional with the stated defaults so a config file lacking them still parses.
-- Modify: `/etc/greetd/cosmic-greeter.toml` as shipped/templated by this repo (locate the file this repo controls — check `conf/` for a toml this Containerfile `COPY`s into place; if the file is entirely owned by the upstream package today, add a `COPY` step in the Containerfile instead that appends/overrides it)
-- Test: the daemon's existing config-parsing test module (per Task 1 findings — extend it, don't create a new test file if one exists)
+- Create: a new module in the daemon crate, e.g. `daemon/src/mojo_config.rs`, with a `MojoConfig` struct (`excluded_users: Vec<String>` default empty, `freeipa_enabled: bool` default `false`) and a `MojoConfig::load() -> MojoConfig` that reads `/etc/cosmic-greeter-mojo.toml` via the `toml` crate, returning `MojoConfig::default()` on any read/parse error (missing file, malformed TOML) rather than erroring — logged via the existing `tracing` setup, not propagated.
+- Modify: `daemon/Cargo.toml` — add `toml` as a dependency (serde/serde_derive already present as workspace deps).
+- Modify: `Containerfile` — `COPY conf/cosmic-greeter-mojo.toml /etc/cosmic-greeter-mojo.toml` (or an equivalent default-empty file) into the final image stage; create `conf/cosmic-greeter-mojo.toml` in this repo as the shipped default (empty `excluded_users`, `freeipa_enabled = false`, with comments documenting the keys for an admin editing it post-install).
+- Test: new test file/module (e.g. `daemon/src/mojo_config.rs`'s own `#[cfg(test)]` block, consistent with Rust convention for a small struct+loader).
 
 **Interfaces:**
-- Produces: `Config.excluded_users: Vec<String>`, `Config.freeipa_enabled: bool`, consumed by Task 3 and Task 4 respectively.
+- Produces: `MojoConfig.excluded_users: Vec<String>`, `MojoConfig.freeipa_enabled: bool`, consumed by Task 3 and Task 4 respectively.
 
-- [ ] **Step 1: Write the failing test** — a config-parsing test asserting that a TOML snippet with `excluded_users = ["svc_backup"]` and `freeipa_enabled = true` parses into those exact field values, and a second test asserting a TOML snippet with neither key present parses with `excluded_users == vec![]` and `freeipa_enabled == false` (covers the Review Focus item: malformed/missing key must not crash).
-- [ ] **Step 2: Run the tests to verify they fail** (field doesn't exist yet) — `cargo test <module>::config -- --nocapture` (exact command per Task 1's findings).
-- [ ] **Step 3: Implement the two new fields** on the config struct with `#[serde(default)]` (or this project's existing default-handling idiom, per Task 1 findings).
+- [ ] **Step 1: Write the failing test** — a parsing test asserting that a TOML string `excluded_users = ["svc_backup"]\nfreeipa_enabled = true` parses into those exact field values, and a second test asserting an empty TOML string parses with `excluded_users == vec![]` and `freeipa_enabled == false` (covers the Review Focus item: malformed/missing key must not crash), and a third test asserting a malformed TOML string (e.g. `excluded_users = "not-a-list"`) causes `MojoConfig::load()`'s caller-facing behavior (parse-from-str helper, not the file-reading wrapper) to fall back to defaults rather than panic.
+- [ ] **Step 2: Run the tests to verify they fail** (type doesn't exist yet) — `cargo test -p cosmic-greeter-daemon mojo_config -- --nocapture`.
+- [ ] **Step 3: Implement `MojoConfig`** with `#[derive(serde::Deserialize, Default)]` and `#[serde(default)]` on both fields, plus a pure `MojoConfig::from_str(s: &str) -> MojoConfig` (defaults on parse error — this is what Step 1's malformed-TOML test exercises) and a thin `MojoConfig::load() -> MojoConfig` that reads `/etc/cosmic-greeter-mojo.toml` and calls `from_str`, defaulting on a missing file too.
 - [ ] **Step 4: Run the tests to verify they pass.**
 - [ ] **Step 5: Commit**
 
 ```bash
-git add <config source file> <config test file> <toml/Containerfile change>
-git commit -m "feat: add excluded_users and freeipa_enabled config keys to cosmic-greeter.toml"
+git add daemon/src/mojo_config.rs daemon/Cargo.toml daemon/src/main.rs conf/cosmic-greeter-mojo.toml Containerfile
+git commit -m "feat: add /etc/cosmic-greeter-mojo.toml with excluded_users and freeipa_enabled keys"
 ```
 
 ---
@@ -100,23 +101,23 @@ git commit -m "feat: add excluded_users and freeipa_enabled config keys to cosmi
 ### Task 3: Local-user exclusion
 
 **Files:**
-- Modify: the daemon's user-enumeration source file (per Task 1's findings) — filter the list built from AccountsService against `Config.excluded_users` before it's handed to the frontend.
-- Test: same module as Task 2's config tests, or the enumeration module's existing test file per Task 1 findings.
+- Modify: `daemon/src/main.rs` — in `GreeterProxy::get_user_data()`, filter the `pwd::Passwd::iter()` results against `MojoConfig.excluded_users` before they're converted to `UserData` and handed to the frontend.
+- Test: a `#[cfg(test)]` block alongside the new function (co-located in `daemon/src/main.rs`, or extracted to `daemon/src/lib.rs` if that's more idiomatic given `UserFilter`/`UserData` already live there — implementer's call, but keep it next to `UserFilter` for symmetry since both are pre-filters over the same `pwd::Passwd` stream).
 
 **Interfaces:**
-- Consumes: `Config.excluded_users: Vec<String>` from Task 2.
-- Produces: the filtered local-user list, merged with Task 4's domain-user list before being returned to the frontend — Task 4 must call this task's filter function (name it, e.g., `filter_excluded(users: Vec<User>, excluded: &[String]) -> Vec<User>`) rather than re-filtering independently.
+- Consumes: `MojoConfig.excluded_users: Vec<String>` from Task 2.
+- Produces: `filter_excluded(users: Vec<pwd::Passwd>, excluded: &[String]) -> Vec<pwd::Passwd>` — Task 4 must call this (or compose it into the same filter chain) before converting to `UserData`, and must add domain users *after* this filter runs (domain users are never subject to local exclusion — Review Focus item on collision already covers the inverse case).
 
-- [ ] **Step 1: Write the failing test** for `filter_excluded`: given a list of users including one whose username matches an entry in `excluded_users`, assert the returned list omits it and retains all others, case-sensitively (usernames are case-sensitive on this system per `getent`/NSS convention — confirm against Task 1 findings if upstream does otherwise).
-- [ ] **Step 2: Write a second failing test** covering the Review Focus edge case: `excluded_users` lists every current local username (or a nonexistent username) — assert `filter_excluded` returns an empty list without panicking (and does not affect domain users, proven in Task 4's integration test).
+- [ ] **Step 1: Write the failing test** for `filter_excluded`: given a `Vec<pwd::Passwd>` including one entry whose `.name` matches an entry in `excluded`, assert the returned list omits it and retains all others, case-sensitively (NSS usernames are case-sensitive on this system).
+- [ ] **Step 2: Write a second failing test** covering the Review Focus edge case: `excluded` lists every name in the input (or a name not present at all) — assert `filter_excluded` returns an empty (or unchanged) list without panicking.
 - [ ] **Step 3: Run tests to verify they fail.**
-- [ ] **Step 4: Implement `filter_excluded`** as a pure function over the existing `Vec<User>`-equivalent type found in Task 1.
-- [ ] **Step 5: Wire `filter_excluded` into the real enumeration path**, called on the AccountsService-derived list before it reaches the frontend-facing return value.
+- [ ] **Step 4: Implement `filter_excluded`** as a pure function over `Vec<pwd::Passwd>`.
+- [ ] **Step 5: Wire `filter_excluded` into `get_user_data()`**: after `pwd::Passwd::iter().filter(|user| user_filter.filter(user))`, apply `filter_excluded` with `MojoConfig::load().excluded_users` before the `UserData::from` conversion loop.
 - [ ] **Step 6: Run tests to verify they pass.**
 - [ ] **Step 7: Commit**
 
 ```bash
-git add <enumeration source file> <test file>
+git add daemon/src/main.rs
 git commit -m "feat: hide excluded local users from the greeter's user list"
 ```
 
@@ -125,27 +126,28 @@ git commit -m "feat: hide excluded local users from the greeter's user list"
 ### Task 4: FreeIPA/SSSD InfoPipe enumeration, merged and fail-open
 
 **Files:**
-- Create: a new module for the SSSD InfoPipe D-Bus client (e.g. `src/sssd_infopipe.rs`, exact crate layout per Task 1 findings) — a function like `list_domain_users() -> Result<Vec<User>, SssdError>` that calls `org.freedesktop.sssd.infopipe`'s user-listing method (confirm exact method name against the InfoPipe D-Bus introspection on this machine: `busctl --system introspect org.freedesktop.sssd.infopipe /org/freedesktop/sssd/infopipe/Users` once that service is activated by a real query — it showed as `(activatable)` during grilling research, not yet introspected).
-- Modify: the enumeration source file from Task 3 — when `Config.freeipa_enabled` is true, call `list_domain_users()`, merge its result with the (already-exclusion-filtered) local list, and on any `SssdError` (timeout, D-Bus error, domain unreachable) log and return the local-only list instead of propagating the error.
-- Test: new test file for `sssd_infopipe`, plus an integration-style test in the enumeration module for the merge/fail-open/dedup behavior.
+- Create: `daemon/src/sssd_infopipe.rs` — `fn list_domain_users() -> Result<Vec<pwd::Passwd>, SssdError>` (returns synthetic `pwd::Passwd` values — see Task 1 findings on why that type, not a bespoke one, is the right return type: it lets domain users flow through the exact same `UserData::from` conversion local users use) that calls `org.freedesktop.sssd.infopipe`'s user-listing method (confirm exact method name/signature against the InfoPipe D-Bus introspection on this machine: `busctl --system introspect org.freedesktop.sssd.infopipe /org/freedesktop/sssd/infopipe/Users` once that service is activated by a real query — it showed as `(activatable)` during grilling research, not yet introspected).
+- Modify: `daemon/src/main.rs`'s `get_user_data()` — when `MojoConfig.freeipa_enabled` is true, call `list_domain_users()` *after* Task 3's `filter_excluded` has run (domain users are never excluded), merge with `merge_users`, and on any `SssdError` (timeout, D-Bus error, domain unreachable) log via `tracing::warn!` and continue with the local-only list instead of propagating the error up through `GreeterError`.
+- Modify: `daemon/Cargo.toml` — `sssd_infopipe.rs` reuses the already-present `zbus` dependency; no new crate needed unless InfoPipe's D-Bus signature calls for one.
+- Test: `#[cfg(test)]` in `sssd_infopipe.rs` for `merge_users`, with `list_domain_users` itself exercised only by Step 8's manual check (it talks to a live D-Bus service — not unit-testable without a fake bus, which is out of scope here per YAGNI; its `Result` plumbing is what Step 4's test covers, via a stubbed closure/trait rather than the real function).
 
 **Interfaces:**
-- Consumes: `Config.freeipa_enabled: bool` (Task 2), `filter_excluded` and its output type (Task 3).
-- Produces: the final merged `Vec<User>` returned to the frontend — this is the end of the pipeline; no later task consumes it.
+- Consumes: `MojoConfig.freeipa_enabled: bool` (Task 2), `filter_excluded` and its `Vec<pwd::Passwd>` output (Task 3).
+- Produces: the final merged `Vec<pwd::Passwd>`, converted to `Vec<UserData>` exactly as local-only users were before this task — this is the end of the pipeline; no later task consumes it.
 
 - [ ] **Step 1:** `busctl --system introspect org.freedesktop.sssd.infopipe /org/freedesktop/sssd/infopipe/Users` (this activates the service) to get the exact method signature; record it in the findings note from Task 1 if it wasn't already captured.
-- [ ] **Step 2: Write the failing test** for the merge function (name it, e.g., `merge_users(local: Vec<User>, domain: Vec<User>) -> Vec<User>`): given one local user and one distinct domain user, assert both appear in the result (covers "FreeIPA users show up").
-- [ ] **Step 3: Write the failing test** for the Review Focus dedup case: a local user and a domain user share the same username — assert the merged result contains exactly one entry for that username and it is the local one (local wins).
-- [ ] **Step 4: Write the failing test** for fail-open: stub `list_domain_users()` to return `Err(...)` — assert the enumeration path still returns the (filtered) local-only list rather than erroring or panicking, and that this happens without the test needing a real timeout (inject the error directly; don't test real network timeout here — that's a manual/integration check, see Step 8).
+- [ ] **Step 2: Write the failing test** for the merge function (name it, e.g., `merge_users(local: Vec<pwd::Passwd>, domain: Vec<pwd::Passwd>) -> Vec<pwd::Passwd>`): given one local user and one distinct domain user, assert both appear in the result (covers "FreeIPA users show up").
+- [ ] **Step 3: Write the failing test** for the Review Focus dedup case: a local user and a domain user share the same `.name` — assert the merged result contains exactly one entry for that name and it is the local one (local wins).
+- [ ] **Step 4: Write the failing test** for fail-open: using a stubbed `Result<Vec<pwd::Passwd>, SssdError>` value (don't call the real D-Bus-backed `list_domain_users` in a unit test), assert the enumeration path's `match`/fallback logic returns the (filtered) local-only list rather than propagating the error — extract the merge-or-fallback logic into a small testable function if `get_user_data()`'s own body isn't directly unit-testable due to the D-Bus interface macro.
 - [ ] **Step 5: Run tests to verify they fail.**
-- [ ] **Step 6: Implement `list_domain_users`** against the InfoPipe interface found in Step 1, and `merge_users` with local-wins dedup by username.
-- [ ] **Step 7: Wire it into the enumeration path**: when `freeipa_enabled`, call `list_domain_users()`, `match` on its `Result`, log a warning and fall back to local-only on `Err`, otherwise `merge_users`.
+- [ ] **Step 6: Implement `list_domain_users`** against the InfoPipe interface found in Step 1 (map each InfoPipe user record into a synthetic `pwd::Passwd` — `uid`/`gid` from InfoPipe's reported values, `shell`/`dir` from whatever InfoPipe exposes or a sane placeholder if it doesn't, since domain users never go through `run_as_user`/`load_config_as_user`), and `merge_users` with local-wins dedup by `.name`.
+- [ ] **Step 7: Wire it into `get_user_data()`**: when `freeipa_enabled`, call `list_domain_users()`, `match` on its `Result`, log a warning and fall back to local-only on `Err`, otherwise `merge_users`; then convert the merged `Vec<pwd::Passwd>` to `Vec<UserData>`, calling `load_config_as_user()`/`run_as_user` only for entries that came from the local branch (track provenance through the merge, e.g. by checking membership in the original local-only `Vec` by UID, or by tagging during merge — implementer's call on the cleanest way to avoid calling `run_as_user` for a domain UID with no local account).
 - [ ] **Step 8: Manual verification** (not automated — needs a real FreeIPA domain): with the test machine joined to the IPA domain, confirm domain users appear on the actual greeter screen; then disconnect network/stop `sssd` and confirm the greeter still starts and shows local users within a few seconds (no indefinite hang) — record the observed behavior in a comment on [issue #37](https://github.com/personalcyber/fedora-mojo/issues/37).
 - [ ] **Step 9: Run automated tests to verify they pass.**
 - [ ] **Step 10: Commit**
 
 ```bash
-git add src/sssd_infopipe.rs <sssd_infopipe test file> <enumeration source file> <enumeration test file>
+git add daemon/src/sssd_infopipe.rs daemon/src/main.rs daemon/Cargo.toml
 git commit -m "feat: list FreeIPA/SSSD domain users on the greeter, fail open if unreachable"
 ```
 
@@ -156,7 +158,7 @@ git commit -m "feat: list FreeIPA/SSSD domain users on the greeter, fail open if
 **Files:**
 - Create: `docs/adr/00XX-fork-cosmic-greeter-daemon-for-freeipa-and-exclusion.md` (next free ADR number) — summarizing the decision to fork only the daemon, enumerate via SSSD InfoPipe directly rather than patching AccountsService, and keep exclusion display-only.
 - Modify: `GLOSSARY.md` — add an entry for `excluded_users` / the fork, using this repo's existing term-entry style (see the `Brew group` entry for format).
-- Modify: `scripts/validate-image.sh` — add a check that `freeipa_enabled` and `excluded_users` keys are present (or absent-but-defaulted) in the shipped `/etc/greetd/cosmic-greeter.toml` without crashing `cosmic-greeter-daemon --help`/an equivalent smoke invocation, per the config contract from Task 2.
+- Modify: `scripts/validate-image.sh` — add a check that `/etc/cosmic-greeter-mojo.toml` is shipped and parses (e.g. `test -f /etc/cosmic-greeter-mojo.toml` plus a basic TOML syntax check), per the config contract from Task 2.
 
 **Interfaces:**
 - Consumes: nothing new — this task only documents and smoke-tests prior tasks' outputs.
