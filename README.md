@@ -311,19 +311,29 @@ apply a change.
   still log in by typing their username, so this is not access control.
 - **`freeipa_enabled = true`** lists domain users, queried live from SSSD over
   D-Bus. The machine must be enrolled in the domain (step 2 above). If the
-  domain is unreachable, the list falls back to local users after 5 seconds
-  rather than blocking login.
+  domain is unreachable, the list fails back to local users within
+  ~8 seconds rather than blocking login indefinitely.
   - This query only sees users SSSD has already resolved into its cache.
     With SSSD's default `enumerate = false` (the default this image keeps,
-    to avoid a periodic full-domain sync), that cache starts empty on boot
-    and fills in one account at a time as each one is looked up — in
-    practice, the first time that person logs into this specific machine.
-    This is expected: a brand-new domain user still has to type their
-    username manually the first time; after that, they appear in the list
-    on that machine going forward. To instead show the full domain roster
-    from boot (at the cost of a periodic background sync of every domain
-    user), set `enumerate = true` under that domain's section in
-    `/etc/sssd/sssd.conf` and `sudo systemctl restart sssd`.
+    to avoid a periodic full-domain sync), that cache starts empty on a
+    machine and fills in one account at a time as each one is looked up —
+    in practice, the first time that person logs into this specific
+    machine. A brand-new domain user still has to type their username
+    manually the first time; after that, they appear in the list on that
+    machine going forward, including from a cold boot.
+  - On every boot, SSSD's domain backend takes several seconds to come
+    online after starting, during which this query returns successfully
+    but empty — not an error. The daemon retries for up to ~8 seconds to
+    ride that out, which means the **entire login screen** (local users
+    included) can take close to that long to appear on any boot where
+    this is enabled. That delay is the accepted cost of domain users
+    reliably showing up from a cold boot rather than only after a prior
+    login.
+  - To instead show the full domain roster from boot — not just users
+    who've already logged into this machine — at the cost of a periodic
+    background sync of every domain user, set `enumerate = true` under
+    that domain's section in `/etc/sssd/sssd.conf` and
+    `sudo systemctl restart sssd`.
 - A value of the wrong type (for example `excluded_users = "bob"`) is logged
   and treated as empty. A TOML syntax error resets both keys to their
   defaults, which turns `freeipa_enabled` back off.

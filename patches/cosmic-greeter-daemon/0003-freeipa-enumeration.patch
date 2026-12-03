@@ -59,10 +59,10 @@ index 85d323c..040d9c9 100644
          let users = vec![passwd("alice"), passwd("bob")];
 diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
 new file mode 100644
-index 0000000..1541b42
+index 0000000..4919a32
 --- /dev/null
 +++ b/daemon/src/sssd_infopipe.rs
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,363 @@
 +#[derive(Debug)]
 +pub struct SssdError(pub String);
 +
@@ -90,14 +90,21 @@ index 0000000..1541b42
 +// so one very large domain can't make the greeter's user list unbounded.
 +const MAX_DOMAIN_USERS: u32 = 1000;
 +
-+// At boot, the first ListByName call can race sssd-ifp.service's D-Bus
-+// activation and the backend's offline-to-online transition (observed on a
-+// real boot: ~2s between cosmic-greeter-daemon starting and sssd-ifp coming
-+// up). That race resolves as a successful but empty response, not an error,
-+// so it's indistinguishable from "no domain users cached yet" without
-+// retrying. A real error (domain unreachable, timeout) still fails open on
-+// the first attempt — only a successful empty list gets retried.
-+const EMPTY_RESULT_RETRIES: u32 = 3;
++// At boot, ListByName returns a successful but empty response — not an
++// error — for as long as the SSSD backend is still "offline" (confirmed via
++// diagnostic logging on a real boot: consistently ~6-7s between
++// cosmic-greeter-daemon starting and `sssd_be: Backend is online`, even for
++// a domain user already resolved into SSSD's cache from a prior login).
++// That empty response is indistinguishable from "no domain users cached
++// yet" without retrying past the online transition. A real error (domain
++// unreachable, timeout) still fails open on the first attempt — only a
++// successful empty list gets retried. This retry window intentionally
++// covers the full observed gap plus margin, which means get_user_data()
++// (and so the whole login screen, local users included — see its doc
++// comment) can be delayed by close to this long on every boot with
++// freeipa_enabled=true; that's a deliberate tradeoff for domain users
++// reliably appearing from a cold boot instead of only after a prior login.
++const EMPTY_RESULT_RETRIES: u32 = 15;
 +const EMPTY_RESULT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 +
 +async fn with_timeout<F, T>(duration: std::time::Duration, fut: F) -> Result<T, SssdError>
