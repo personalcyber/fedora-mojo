@@ -59,10 +59,10 @@ index 85d323c..040d9c9 100644
          let users = vec![passwd("alice"), passwd("bob")];
 diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
 new file mode 100644
-index 0000000..0b428f2
+index 0000000..1541b42
 --- /dev/null
 +++ b/daemon/src/sssd_infopipe.rs
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,356 @@
 +#[derive(Debug)]
 +pub struct SssdError(pub String);
 +
@@ -213,14 +213,30 @@ index 0000000..0b428f2
 +    for attempt in 0..=max_retries {
 +        match fetch().await {
 +            Ok(users) if users.is_empty() && attempt < max_retries => {
-+                tracing::debug!(
++                tracing::warn!(
 +                    "SSSD InfoPipe returned no domain users on attempt {}/{}, retrying",
 +                    attempt + 1,
 +                    max_retries + 1
 +                );
 +                tokio::time::sleep(delay).await;
 +            }
-+            other => return other,
++            other => {
++                match &other {
++                    Ok(users) => tracing::warn!(
++                        "SSSD InfoPipe domain fetch finished on attempt {}/{}: {} user(s): {:?}",
++                        attempt + 1,
++                        max_retries + 1,
++                        users.len(),
++                        users.iter().map(|u| &u.name).collect::<Vec<_>>()
++                    ),
++                    Err(err) => tracing::warn!(
++                        "SSSD InfoPipe domain fetch failed on attempt {}/{}: {err}",
++                        attempt + 1,
++                        max_retries + 1
++                    ),
++                }
++                return other;
++            }
 +        }
 +    }
 +    unreachable!("loop always returns by its last iteration")
