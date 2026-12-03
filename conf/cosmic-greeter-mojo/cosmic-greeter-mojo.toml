@@ -12,7 +12,8 @@ excluded_users = []
 # Show FreeIPA/SSSD domain users on the login screen, enumerated live via
 # SSSD's InfoPipe D-Bus interface. A real error (domain unreachable) fails
 # back to local users within 5 seconds; an empty-but-successful result is
-# retried for up to ~8 seconds to ride out SSSD's backend coming online at
-# boot, so the whole login screen can take close to that long to appear.
+# retried for up to ~7.5 seconds to ride out SSSD's backend coming online at
+# boot, under a hard 10-second cap on the whole attempt, so the whole login
+# screen can take close to that long to appear but never much longer.
 # Verified end-to-end on a booted greeter, including from a cold boot.
 freeipa_enabled = false

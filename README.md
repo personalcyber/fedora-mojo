@@ -323,8 +323,10 @@ apply a change.
     machine going forward, including from a cold boot.
   - On every boot, SSSD's domain backend takes several seconds to come
     online after starting, during which this query returns successfully
-    but empty — not an error. The daemon retries for up to ~8 seconds to
-    ride that out, which means the **entire login screen** (local users
+    but empty — not an error. The daemon retries for up to ~7.5 seconds to
+    ride that out, under a hard 10-second cap on the whole retry sequence
+    (not just one attempt — a half-reachable domain can't multiply that
+    into minutes), which means the **entire login screen** (local users
     included) can take close to that long to appear on any boot where
     this is enabled. That delay is the accepted cost of domain users
     reliably showing up from a cold boot rather than only after a prior
