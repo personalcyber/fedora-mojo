@@ -59,10 +59,10 @@ index 85d323c..040d9c9 100644
          let users = vec![passwd("alice"), passwd("bob")];
 diff --git a/daemon/src/sssd_infopipe.rs b/daemon/src/sssd_infopipe.rs
 new file mode 100644
-index 0000000..cec8f8b
+index 0000000..0b428f2
 --- /dev/null
 +++ b/daemon/src/sssd_infopipe.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,340 @@
 +#[derive(Debug)]
 +pub struct SssdError(pub String);
 +
@@ -89,6 +89,16 @@ index 0000000..cec8f8b
 +// Caps how many domain users a single wildcard ListByName query can return,
 +// so one very large domain can't make the greeter's user list unbounded.
 +const MAX_DOMAIN_USERS: u32 = 1000;
++
++// At boot, the first ListByName call can race sssd-ifp.service's D-Bus
++// activation and the backend's offline-to-online transition (observed on a
++// real boot: ~2s between cosmic-greeter-daemon starting and sssd-ifp coming
++// up). That race resolves as a successful but empty response, not an error,
++// so it's indistinguishable from "no domain users cached yet" without
++// retrying. A real error (domain unreachable, timeout) still fails open on
++// the first attempt — only a successful empty list gets retried.
++const EMPTY_RESULT_RETRIES: u32 = 3;
++const EMPTY_RESULT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 +
 +async fn with_timeout<F, T>(duration: std::time::Duration, fut: F) -> Result<T, SssdError>
 +where
@@ -169,10 +179,7 @@ index 0000000..cec8f8b
 +                .enable_all()
 +                .build()
 +            {
-+                Ok(rt) => rt.block_on(with_timeout(
-+                    DOMAIN_FETCH_TIMEOUT,
-+                    list_domain_users_uncapped(),
-+                )),
++                Ok(rt) => rt.block_on(list_domain_users_with_retry()),
 +                Err(e) => Err(SssdError(format!("failed to start fetch runtime: {e}"))),
 +            };
 +            let _ = tx.send(result);
@@ -180,6 +187,43 @@ index 0000000..cec8f8b
 +        .map_err(|e| SssdError(format!("failed to spawn fetch thread: {e}")))?;
 +    rx.await
 +        .map_err(|_| SssdError("SSSD InfoPipe fetch thread exited without a result".to_string()))?
++}
++
++async fn list_domain_users_with_retry() -> Result<Vec<pwd::Passwd>, SssdError> {
++    retry_on_empty(EMPTY_RESULT_RETRIES, EMPTY_RESULT_RETRY_DELAY, || {
++        with_timeout(DOMAIN_FETCH_TIMEOUT, list_domain_users_uncapped())
++    })
++    .await
++}
++
++/// Retries `fetch` while it keeps succeeding with an empty list, up to
++/// `max_retries` extra attempts, sleeping `delay` between each. Returns
++/// immediately on a non-empty success or on any error — only a successful
++/// empty result is ambiguous enough to retry. Generic over `fetch` so the
++/// retry policy itself is unit-testable without a real D-Bus call.
++async fn retry_on_empty<F, Fut>(
++    max_retries: u32,
++    delay: std::time::Duration,
++    mut fetch: F,
++) -> Result<Vec<pwd::Passwd>, SssdError>
++where
++    F: FnMut() -> Fut,
++    Fut: std::future::Future<Output = Result<Vec<pwd::Passwd>, SssdError>>,
++{
++    for attempt in 0..=max_retries {
++        match fetch().await {
++            Ok(users) if users.is_empty() && attempt < max_retries => {
++                tracing::debug!(
++                    "SSSD InfoPipe returned no domain users on attempt {}/{}, retrying",
++                    attempt + 1,
++                    max_retries + 1
++                );
++                tokio::time::sleep(delay).await;
++            }
++            other => return other,
++        }
++    }
++    unreachable!("loop always returns by its last iteration")
 +}
 +
 +async fn list_domain_users_uncapped() -> Result<Vec<pwd::Passwd>, SssdError> {
@@ -313,6 +357,49 @@ index 0000000..cec8f8b
 +    async fn with_timeout_converts_elapsed_into_sssd_error() {
 +        let never = std::future::pending::<Result<Vec<pwd::Passwd>, SssdError>>();
 +        let result = with_timeout(std::time::Duration::from_millis(20), never).await;
++        assert!(result.is_err());
++    }
++
++    #[tokio::test]
++    async fn retry_on_empty_stops_once_a_nonempty_result_arrives() {
++        let calls = std::cell::Cell::new(0u32);
++        let result = retry_on_empty(3, std::time::Duration::from_millis(1), || {
++            let n = calls.get();
++            calls.set(n + 1);
++            async move {
++                if n < 2 {
++                    Ok(Vec::new())
++                } else {
++                    Ok(vec![passwd("alice", 1000)])
++                }
++            }
++        })
++        .await;
++        assert_eq!(calls.get(), 3, "should stop retrying once a result is non-empty");
++        assert_eq!(result.unwrap().len(), 1);
++    }
++
++    #[tokio::test]
++    async fn retry_on_empty_gives_up_after_max_retries_and_returns_the_empty_result() {
++        let calls = std::cell::Cell::new(0u32);
++        let result = retry_on_empty(2, std::time::Duration::from_millis(1), || {
++            calls.set(calls.get() + 1);
++            async { Ok(Vec::new()) }
++        })
++        .await;
++        assert_eq!(calls.get(), 3, "initial attempt plus 2 retries");
++        assert_eq!(result.unwrap().len(), 0);
++    }
++
++    #[tokio::test]
++    async fn retry_on_empty_does_not_retry_a_real_error() {
++        let calls = std::cell::Cell::new(0u32);
++        let result = retry_on_empty(5, std::time::Duration::from_millis(1), || {
++            calls.set(calls.get() + 1);
++            async { Err(SssdError("domain unreachable".to_string())) }
++        })
++        .await;
++        assert_eq!(calls.get(), 1, "a real error should fail open on the first attempt");
 +        assert!(result.is_err());
 +    }
 +}
