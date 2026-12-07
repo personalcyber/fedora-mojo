@@ -170,6 +170,22 @@ ujust hibernate-setup --undo   # remove it again
 It refuses on machines where Secure Boot enforces kernel lockdown, which
 blocks hibernation.
 
+### CPU speed and BIOS power mode
+
+The image sets the OS CPU governor to `powersave` (the correct setting
+for intel_pstate) and does not cap clock speeds. If a laptop stays at
+low clocks (for example ~1.0 GHz on P-cores, ~0.8 GHz on E-cores, or a
+package power limit around 26 W), the cause is most often the
+firmware, not Linux: set the BIOS/UEFI power mode to **Balanced** or
+**Performance** instead of **Battery/Eco** (`ujust bios` reboots into
+setup). Check first with `powerprofilesctl get` (should not be
+`power-saver`) and
+`cat /sys/firmware/acpi/platform_profile`.
+
+Power profiles are managed by power-profiles-daemon (`powerprofilesctl`
+or COSMIC's power settings). Bluetooth is off by default:
+`sudo systemctl enable --now bluetooth` when you need it.
+
 ### Supply-chain integrity
 
 Every external artifact the build pulls in — git repositories, RPM

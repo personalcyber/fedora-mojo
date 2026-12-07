@@ -89,7 +89,7 @@ FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 LABEL org.opencontainers.image.title="fedora-mojo" \
       org.opencontainers.image.description="Custom Fedora Atomic build with FreeIPA"
 
-RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
+RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ power-profiles-daemon && dnf clean all
 
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
 # local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
@@ -158,6 +158,14 @@ RUN plymouth-set-default-theme -R fedora-mojo
 # namespace to join a tailnet into, and joining is a per-machine decision
 # the image shouldn't make for the user.
 RUN systemctl enable tailscaled
+
+# Laptop power management, baked into the image (not layered per machine).
+# power-profiles-daemon provides powerprofilesctl / sdpow and the
+# balanced/performance/power-saver profiles. Bluetooth is installed but off
+# by default; enable on demand with `systemctl enable --now bluetooth`.
+# CPU clock caps are NOT set here: see the BIOS note in README.md.
+RUN systemctl enable power-profiles-daemon.service && \
+    systemctl disable bluetooth.service
 
 # Chromebook-specific ALSA UCM profiles not yet upstreamed into alsa-ucm-conf,
 # pinned to an exact commit (tag 0.8's SHA — a git tag ref is not immutable,
