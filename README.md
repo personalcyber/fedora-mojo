@@ -182,7 +182,8 @@ setup). Check first with `powerprofilesctl get` (should not be
 `power-saver`) and
 `cat /sys/firmware/acpi/platform_profile`.
 
-Power profiles are managed by power-profiles-daemon (`powerprofilesctl`
+Power profiles are served by the base image's tuned-ppd, which provides
+the same D-Bus interface as power-profiles-daemon (`powerprofilesctl`
 or COSMIC's power settings). Bluetooth is off by default:
 `sudo systemctl enable --now bluetooth` when you need it.
 
