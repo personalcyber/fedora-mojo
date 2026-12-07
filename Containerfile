@@ -366,6 +366,10 @@ RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
 # `ujust hibernate-setup`, not baked in here.
 COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf
 
+# Lid close: suspend, then hibernate after HibernateDelaySec. Same caveat as
+# above: the hibernate step needs `ujust hibernate-setup` on the machine.
+COPY conf/systemd/logind.conf.d/10-fedora-mojo-lid.conf /usr/lib/systemd/logind.conf.d/10-fedora-mojo-lid.conf
+
 # Default wallpaper: system-default COSMIC config so cosmic-bg has a source on
 # a user's first login. Without it, a fresh user's cosmic-bg starts with "No
 # source for wallpaper" and ignores Settings changes until the next login.
