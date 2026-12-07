@@ -159,6 +159,14 @@ RUN plymouth-set-default-theme -R fedora-mojo
 # the image shouldn't make for the user.
 RUN systemctl enable tailscaled
 
+# Laptop power management, baked into the image (not layered per machine).
+# The base image already provides the power-profiles interface through
+# tuned-ppd; power-profiles-daemon conflicts with it, so it is not installed
+# here. Bluetooth is installed but off by default; enable on demand with
+# `systemctl enable --now bluetooth`. CPU clock caps are NOT set here: see
+# the BIOS note in README.md.
+RUN systemctl disable bluetooth.service
+
 # Chromebook-specific ALSA UCM profiles not yet upstreamed into alsa-ucm-conf,
 # pinned to an exact commit (tag 0.8's SHA — a git tag ref is not immutable,
 # unlike a commit SHA). Everything must land under ucm2/conf.d/ — alsa-lib's
@@ -357,6 +365,10 @@ RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
 # arguments are per-machine and are set up on request by
 # `ujust hibernate-setup`, not baked in here.
 COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf
+
+# Lid close: suspend, then hibernate after HibernateDelaySec. Same caveat as
+# above: the hibernate step needs `ujust hibernate-setup` on the machine.
+COPY conf/systemd/logind.conf.d/10-fedora-mojo-lid.conf /usr/lib/systemd/logind.conf.d/10-fedora-mojo-lid.conf
 
 # Default wallpaper: system-default COSMIC config so cosmic-bg has a source on
 # a user's first login. Without it, a fresh user's cosmic-bg starts with "No
