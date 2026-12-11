@@ -337,7 +337,9 @@ check "PIN is only wired into the lock screen service" \
   "[ \"\$(grep -rl 'pin-auth' /etc/pam.d /usr/lib/pam.d 2>/dev/null)\" = /etc/pam.d/cosmic-greeter-unlock ]"
 
 check "login screen still uses the stock cosmic-greeter PAM service" \
-  "grep -q 'service = \"cosmic-greeter\"' /etc/greetd/cosmic-greeter.toml && ! grep -q 'pin-auth' /etc/pam.d/cosmic-greeter"
+  "grep -qs 'service = \"cosmic-greeter\"' /etc/greetd/cosmic-greeter.toml /usr/share/greetd/cosmic-greeter.toml && \
+   { [ -f /etc/pam.d/cosmic-greeter ] || [ -f /usr/lib/pam.d/cosmic-greeter ]; } && \
+   ! grep -qs 'pin-auth' /etc/pam.d/cosmic-greeter /usr/lib/pam.d/cosmic-greeter"
 
 check "pin-auth helper installed and its scrypt hash works" \
   "test -x /usr/libexec/fedora-mojo/pin-auth && python3 -I -c 'import hashlib; hashlib.scrypt(b\"0\", salt=b\"0\", n=2**14, r=8, p=1, maxmem=64*1024*1024)'"

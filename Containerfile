@@ -201,8 +201,10 @@ RUN set -eu; \
     test -f /usr/lib64/security/pam_exec.so; \
     test -f /etc/pam.d/password-auth; \
     python3 -I -c 'import hashlib; hashlib.scrypt(b"0", salt=b"0", n=2**14, r=8, p=1, maxmem=64*1024*1024)'; \
-    echo "Stock login/lock PAM service, for the build log:"; cat /etc/pam.d/cosmic-greeter; \
-    echo "authselect: $(authselect current 2>&1 | tr '\n' ' ')"
+    for f in /etc/pam.d/cosmic-greeter /usr/lib/pam.d/cosmic-greeter /etc/greetd/cosmic-greeter.toml /usr/share/greetd/cosmic-greeter.toml; do \
+      if [ -f "$f" ]; then echo "== $f (stock, for the build log)"; cat "$f"; fi; \
+    done; \
+    echo "authselect: $(authselect current 2>&1 | tr '\n' ' ' || true)"
 
 # Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
 # for the keys this is admin-editable TOML, not greetd's own
