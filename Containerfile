@@ -316,6 +316,10 @@ RUN systemctl enable fedora-mojo-flatpak-remotes.service
 # the verified way to pin, since `flatpak install <ref> <commit>` rejects a
 # raw commit hash as an invalid app id. Both apps share the
 # org.gnome.Platform//50 runtime, which is pinned the same way.
+# The app pins run first with --no-deps, then the runtime pin: `flatpak
+# update <app>` otherwise also updates the app's runtime to Flathub's
+# latest, which silently undid the earlier runtime pin and failed the
+# show-commit check below once Flathub published a newer GNOME 50 runtime.
 #
 # Installing them also transitively pulls in GL/VAAPI/codec runtime
 # extensions. VAAPI.Intel is only auto-pulled when the build host has an
@@ -341,9 +345,9 @@ RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
     flatpak remote-add --if-not-exists flatpark /usr/share/fedora-mojo/flatpark.flatpakrepo; \
     flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
+    flatpak update -y --system --no-deps --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
+    flatpak update -y --system --no-deps --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
-    flatpak update -y --system --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
-    flatpak update -y --system --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
     flatpak update -y --system --commit=faea141e54b9c74e75d571e3b001d6a80f2b6757221fd8f29b937ff2486ee2b9 org.freedesktop.Platform.GL.default//25.08; \
     flatpak update -y --system --commit=ea550d0bdbaa416e3b9dbd51a55f5f73612e7c3fe9b1d3733791ed4004f3020b org.freedesktop.Platform.GL.default//25.08-extra; \
     flatpak update -y --system --commit=f68c296a49c549b75e104104d9e602b8d2992ccb94a9c3482a40b09e6d6492d7 org.freedesktop.Platform.VAAPI.Intel//25.08; \
