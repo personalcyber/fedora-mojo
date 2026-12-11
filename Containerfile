@@ -113,7 +113,8 @@ LABEL org.opencontainers.image.title="fedora-mojo" \
 RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
 
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
-# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md),
+# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md,
+# and a domain user's own theme and wallpaper on the login screen, see ADR 0008),
 # and the stock cosmic-greeter frontend with our rebuild (lock screen clears
 # the password field on lock, unlock and sleep, see issue #45 / ADR 0005, and
 # unlocks with a fingerprint or PIN, see issue #44 / ADR 0007).
@@ -151,7 +152,7 @@ COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter.sha256 /usr/share/fedora-
 COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-patch-count.txt /tmp/cosmic-greeter-patch-count.txt
 RUN set -eu; \
     patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
-    [ "$patch_count" -eq 3 ] || { echo "Expected exactly 3 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
+    [ "$patch_count" -eq 4 ] || { echo "Expected exactly 4 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
     frontend_patch_count="$(cat /tmp/cosmic-greeter-patch-count.txt)"; \
     [ "$frontend_patch_count" -eq 2 ] || { echo "Expected exactly 2 patches applied to the cosmic-greeter frontend, got $frontend_patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
@@ -169,6 +170,7 @@ RUN set -eu; \
     [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no mojo-config marker — the fork patch did not actually land in this binary"; exit 1; }; \
     grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no FreeIPA/InfoPipe marker — patch 0003 did not actually land in this binary"; exit 1; }; \
+    grep -q 'not loading settings for domain user' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no domain-user theme marker — patch 0004 did not actually land in this binary"; exit 1; }; \
     expected_fe="$(cat /usr/share/fedora-mojo/cosmic-greeter.sha256)"; \
     [ -n "$expected_fe" ] || { echo "builder-stage cosmic-greeter checksum sidecar was empty"; exit 1; }; \
     actual_fe="$(sha256sum /usr/bin/cosmic-greeter | cut -d' ' -f1)"; \
