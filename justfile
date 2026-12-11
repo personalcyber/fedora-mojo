@@ -225,6 +225,94 @@ hibernate-setup *args:
     echo "Optional: close-lid suspend-then-hibernate via a logind drop-in"
     echo "  (HandleLidSwitch=suspend-then-hibernate)."
 
+# upower is the only thing that writes the battery charge thresholds: this
+# recipe sets the limit through upower's hwdb override and turns upower's
+# charge limit on, and upower re-applies it at every boot (docs/adr/0006).
+# Needs firmware/kernel support (ThinkPad, ASUS, Dell, Framework, ...).
+#   ujust battery-limit              show the current state
+#   ujust battery-limit 80 [75]      stop at 80%, resume charging below 75%
+#   ujust battery-limit --undo       charge to 100% again
+#
+# Cap battery charging to extend battery life (`--undo` to charge to 100%)
+battery-limit *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{args}}
+    HWDB=/etc/udev/hwdb.d/61-fedora-mojo-charge-limit.hwdb
+    UP=org.freedesktop.UPower
+    batteries() { upower -e | grep '/battery_' || true; }
+    prop() { busctl get-property "$UP" "$1" "$UP.Device" "$2" | awk '{print $2}'; }
+    show() {
+        local found=0 dev
+        for dev in $(batteries); do
+            found=1
+            echo "${dev##*/}: supported=$(prop "$dev" ChargeThresholdSupported)" \
+                "enabled=$(prop "$dev" ChargeThresholdEnabled)" \
+                "start=$(prop "$dev" ChargeStartThreshold)%" \
+                "end=$(prop "$dev" ChargeEndThreshold)%"
+        done
+        [ "$found" = 1 ] || echo "No battery found."
+        if [ -f "$HWDB" ]; then echo "Limit set by ujust in $HWDB"; fi
+    }
+    reload_upower() {
+        systemd-hwdb update
+        udevadm trigger --subsystem-match=power_supply --action=change
+        udevadm settle
+        systemctl restart upower.service
+        sleep 1
+    }
+    set_enabled() {
+        local dev
+        for dev in $(batteries); do
+            if [ "$(prop "$dev" ChargeThresholdSupported)" = true ]; then
+                busctl call "$UP" "$dev" "$UP.Device" EnableChargeThreshold b "$1"
+            fi
+        done
+    }
+    if [ $# -eq 0 ]; then
+        show
+        exit 0
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$0" "$@"
+    fi
+    if [ "$1" = "--undo" ]; then
+        set_enabled false
+        rm -f "$HWDB"
+        reload_upower
+        echo "Battery charge limit removed; the battery charges to 100% again."
+        show
+        exit 0
+    fi
+    end="$1"
+    start="${2:-_}"
+    valid() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 50 ] && [ "$1" -le 100 ]; }
+    if ! valid "$end"; then
+        echo "End limit must be a whole number from 50 to 100, got '$end'." >&2
+        exit 1
+    fi
+    if [ "$start" != _ ]; then
+        if ! [[ "$start" =~ ^[0-9]+$ ]] || [ "$start" -ge "$end" ]; then
+            echo "Start threshold must be a whole number below the end limit ($end), got '$start'." >&2
+            exit 1
+        fi
+    fi
+    supported=0
+    for dev in $(batteries); do
+        if [ "$(prop "$dev" ChargeThresholdSupported)" = true ]; then supported=1; fi
+    done
+    if [ "$supported" = 0 ]; then
+        echo "upower reports no battery with charge limit support on this machine" >&2
+        echo "(no charge_control_*_threshold in /sys/class/power_supply/BAT*)." >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$HWDB")"
+    printf '# Written by `ujust battery-limit`; remove with `ujust battery-limit --undo`.\nbattery:*:*:dmi:*\n  CHARGE_LIMIT=%s,%s\n' "$start" "$end" > "$HWDB"
+    reload_upower
+    set_enabled true
+    echo "Battery charge limit set to ${end}%; upower re-applies it at every boot."
+    show
+
 # Roll back to the previous image (applies on next reboot)
 rollback:
     sudo bootc rollback

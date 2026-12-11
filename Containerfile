@@ -199,12 +199,33 @@ RUN plymouth-set-default-theme -R fedora-mojo
 RUN systemctl enable tailscaled
 
 # Laptop power management, baked into the image (not layered per machine).
-# The base image already provides the power-profiles interface through
-# tuned-ppd; power-profiles-daemon conflicts with it, so it is not installed
-# here. Bluetooth is installed but off by default; enable on demand with
+# Each setting has exactly one owner, so the tools can't fight (ADR 0006):
+# - tuned (via tuned-ppd, from the base image) is the only tuning daemon: CPU
+#   governor/EPP/boost, platform profile, SATA ALPM, audio power save. It
+#   serves the power-profiles-daemon D-Bus API that COSMIC uses, so
+#   power-profiles-daemon, TLP and auto-cpufreq are never installed; the
+#   check below fails the build if any of them shows up.
+# - thermald owns thermal limits only (Intel). It is enabled, and its
+#   drop-in skips it on non-Intel CPUs and in VMs.
+# - powertop is a diagnostic tool only. Its packaged --auto-tune service is
+#   masked: it would rewrite USB/PCIe/SATA power settings behind tuned's back
+#   (and USB autosuspend can break input devices).
+# - upower (base image) owns battery charge thresholds, set per machine with
+#   `ujust battery-limit`.
+# Bluetooth is installed but off by default; enable on demand with
 # `systemctl enable --now bluetooth`. CPU clock caps are NOT set here: see
 # the BIOS note in README.md.
-RUN systemctl disable bluetooth.service
+COPY conf/systemd/system/thermald.service.d/10-fedora-mojo-intel-only.conf /usr/lib/systemd/system/thermald.service.d/10-fedora-mojo-intel-only.conf
+RUN set -eu; \
+    dnf install -y powertop thermald; \
+    dnf clean all; \
+    rpm -q tuned tuned-ppd upower; \
+    for p in power-profiles-daemon tlp auto-cpufreq; do \
+      if rpm -q "$p" > /dev/null 2>&1; then echo "$p is installed but conflicts with tuned-ppd"; exit 1; fi; \
+    done; \
+    systemctl disable bluetooth.service; \
+    systemctl enable thermald.service; \
+    systemctl mask powertop.service
 
 # Chromebook-specific ALSA UCM profiles not yet upstreamed into alsa-ucm-conf,
 # pinned to an exact commit (tag 0.8's SHA — a git tag ref is not immutable,

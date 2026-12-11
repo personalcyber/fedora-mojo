@@ -135,7 +135,8 @@ re-verifies the image on every change before it's published.
   available recipe (`update`, `rollback`, `toggle-updates`, `brew-setup`,
   `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
   `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
-  `clean-system`, `admin-group`, `toggle-tpm2`, ...). Bare `ujust` lists them too, and extra
+  `clean-system`, `admin-group`, `toggle-tpm2`, `hibernate-setup`,
+  `battery-limit`, ...). Bare `ujust` lists them too, and extra
   recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and
@@ -186,6 +187,40 @@ Power profiles are served by the base image's tuned-ppd, which provides
 the same D-Bus interface as power-profiles-daemon (`powerprofilesctl`
 or COSMIC's power settings). Bluetooth is off by default:
 `sudo systemctl enable --now bluetooth` when you need it.
+
+### Laptop power tools
+
+Each power setting has exactly one owner, so the tools never fight
+(see [ADR 0006](docs/adr/0006-one-owner-per-laptop-power-setting.md)):
+
+| Tool | Owns | Default |
+| --- | --- | --- |
+| tuned + tuned-ppd (base image) | CPU governor, energy preference and turbo, platform profile, SATA link power, audio power save | On. Profiles: `power-saver`, `balanced` (switches to `balanced-battery` on battery), `performance`. |
+| thermald | Thermal limits on Intel CPUs | Enabled; skipped automatically on AMD/ARM and in VMs. |
+| upower (base image) | Battery charge thresholds | No limit until you set one with `ujust battery-limit`. |
+| powertop | Nothing: diagnostics only | Installed; its `--auto-tune` service is masked. |
+
+power-profiles-daemon, TLP and auto-cpufreq are deliberately not
+included: each would take over settings tuned-ppd already manages, and
+the build fails if one appears.
+
+```sh
+powerprofilesctl set power-saver   # or use COSMIC's power settings
+sudo powertop                      # see what is drawing power ("Tunables" tab)
+ujust battery-limit                # show charge limit support and state
+ujust battery-limit 80             # stop charging at 80% (upower keeps it across reboots)
+ujust battery-limit 80 75          # ...and resume charging only below 75%
+ujust battery-limit --undo         # charge to 100% again
+```
+
+Charge limits need firmware support exposed by the kernel
+(`/sys/class/power_supply/BAT*/charge_control_*_threshold`); ThinkPad,
+ASUS, Dell, Framework, Huawei and others have it, and the recipe says
+so if a machine doesn't. Avoid `powertop --auto-tune`: its changes
+override tuned's until the next profile switch or reboot, and its USB
+autosuspend can make some mice and keyboards stop responding. If a
+laptop runs hot or throttles oddly with thermald, turn it off with
+`sudo systemctl disable --now thermald`.
 
 ### Supply-chain integrity
 

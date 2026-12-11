@@ -275,6 +275,30 @@ check "bare ujust lists recipes instead of running one" \
 check "hibernation allowed in systemd-sleep config" \
   "grep -qx 'AllowHibernation=yes' /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf && systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=yes'"
 
+# Laptop power management (issue #46, ADR 0006): one owner per setting.
+check "tuned and tuned-ppd present and enabled (the only tuning daemon)" \
+  "rpm -q tuned tuned-ppd && systemctl is-enabled tuned.service && systemctl is-enabled tuned-ppd.service"
+
+check "no conflicting tuning daemon installed (power-profiles-daemon, TLP, auto-cpufreq)" \
+  "! rpm -q power-profiles-daemon && ! rpm -q tlp && ! rpm -q auto-cpufreq"
+
+check "powertop installed for diagnostics, its auto-tune service masked" \
+  "command -v powertop && [ \"\$(systemctl is-enabled powertop.service 2>/dev/null)\" = masked ]"
+
+check "thermald installed and enabled" \
+  "rpm -q thermald && systemctl is-enabled thermald.service"
+
+check "thermald skipped on non-Intel CPUs and in VMs" \
+  "systemctl cat thermald.service | grep -qx 'ExecCondition=/usr/bin/grep -qm1 GenuineIntel /proc/cpuinfo' && systemctl cat thermald.service | grep -qx 'ConditionVirtualization=no'"
+
+check "thermald unit passes systemd-analyze verify" \
+  "systemd-analyze verify /usr/lib/systemd/system/thermald.service"
+
+check "upower supports charge limits (EnableChargeThreshold + battery hwdb), used by ujust battery-limit" \
+  "grep -q EnableChargeThreshold /usr/libexec/upowerd && grep -q CHARGE_LIMIT /usr/lib/udev/hwdb.d/60-upower-battery.hwdb"
+
+check_recipe_syntax "battery-limit"
+
 check "bootc default root filesystem set (needed by bootc-image-builder)" \
   "grep -qx 'type = \"xfs\"' /usr/lib/bootc/install/00-fedora-mojo.toml"
 
