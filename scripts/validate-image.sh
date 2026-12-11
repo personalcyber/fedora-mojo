@@ -53,6 +53,16 @@ check "cosmic-greeter-daemon binary contains the mojo config fork marker" \
 check "cosmic-greeter-daemon binary contains the FreeIPA/InfoPipe fork marker" \
   "grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon"
 
+# The cosmic-greeter frontend (login + lock screen) is rebuilt too, with the
+# lock-screen password-clearing patch (issue #45, ADR 0005). Same checksum +
+# marker approach as the daemon above; the marker is a log string that only
+# the patched locker contains.
+check "cosmic-greeter is the fedora-mojo rebuild, not the stock binary" \
+  "[ \"\$(sha256sum /usr/bin/cosmic-greeter | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-greeter.sha256)\" ]"
+
+check "cosmic-greeter binary contains the lock-screen password-clearing marker" \
+  "grep -q 'clearing typed password' /usr/bin/cosmic-greeter"
+
 # sssd-dbus provides org.freedesktop.sssd.infopipe, which the FreeIPA listing
 # feature calls at runtime. It isn't a direct dependency of anything this
 # image installs explicitly — it only arrives transitively via

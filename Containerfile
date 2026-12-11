@@ -43,9 +43,21 @@ RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-polici
 # source Fedora 45 ships (dnf download --source), so the final image's binary
 # is a drop-in replacement carrying our FreeIPA/exclusion patch on top —
 # see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md for
-# why only this one daemon binary is rebuilt (the GUI frontend is untouched)
-# and why enumeration lives in GreeterProxy::get_user_data(), not
-# AccountsService D-Bus as initially assumed.
+# why enumeration lives in GreeterProxy::get_user_data(), not AccountsService
+# D-Bus as initially assumed.
+#
+# The same stage also rebuilds the `cosmic-greeter` frontend binary (login
+# screen + lock screen) with patches/cosmic-greeter/ applied on top: the
+# stock 1.12.0 lock screen keeps the last password in its prompt after an
+# unlock and shows it again (and lets Enter re-submit it) on the next lock,
+# e.g. after suspend — see issue #45 and ADR 0005. Daemon patches are applied
+# first, then frontend patches; each set is counted separately so the final
+# stage can prove both landed.
+#
+# The frontend's build.rs asks git for VERGEN_GIT_SHA/VERGEN_GIT_COMMIT_DATE
+# (shown by `cosmic-greeter --version`) unless they are set, and the SRPM
+# tarball has no .git, so they are pinned below to upstream's epoch-1.12.0
+# tag commit. Bump them with the SRPM pin.
 #
 # The SRPM is checksum-pinned to the exact NEVRA this image's base
 # (quay.io/fedora-ostree-desktops/cosmic-atomic:45) ships — verified
@@ -61,10 +73,12 @@ RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-polici
 # same SRPM) is installed as `.cargo/config.toml` so cargo resolves from the
 # bundled `vendor/` tree instead of the network — this build has no
 # guaranteed network access inside the cargo step itself.
-FROM registry.fedoraproject.org/fedora:45 AS cosmic-greeter-daemon-builder
+FROM registry.fedoraproject.org/fedora:45 AS cosmic-greeter-builder
 RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
-      gcc gcc-c++ systemd-devel dbus-devel libinput-devel && dnf clean all
+      gcc gcc-c++ systemd-devel dbus-devel libinput-devel \
+      clang-devel pam-devel libxkbcommon-devel libdav1d-devel wayland-devel && dnf clean all
 COPY patches/cosmic-greeter-daemon/ /tmp/patches/
+COPY patches/cosmic-greeter/ /tmp/patches-frontend/
 RUN set -eu; \
     cd /tmp; \
     dnf download --source cosmic-greeter-1.12.0-1.fc45; \
@@ -80,9 +94,15 @@ RUN set -eu; \
     patch_count=0; \
     for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
     echo "$patch_count" > /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    frontend_patch_count=0; \
+    for p in /tmp/patches-frontend/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; frontend_patch_count=$((frontend_patch_count + 1)); done; \
+    echo "$frontend_patch_count" > /tmp/cosmic-greeter-patch-count.txt; \
+    export VERGEN_GIT_SHA=d01786a53f82e1f1ad1fa9ca1634f0a4906fd84c VERGEN_GIT_COMMIT_DATE=2026-11-24; \
     cargo test --release --offline -p cosmic-greeter-daemon; \
-    cargo build --release --offline -p cosmic-greeter-daemon; \
-    sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256
+    cargo test --release --offline -p cosmic-greeter --lib; \
+    cargo build --release --offline -p cosmic-greeter-daemon -p cosmic-greeter; \
+    sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256; \
+    sha256sum target/release/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter.sha256
 
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
@@ -92,7 +112,10 @@ LABEL org.opencontainers.image.title="fedora-mojo" \
 RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
 
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
-# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md).
+# local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md),
+# and the stock cosmic-greeter frontend with our rebuild (lock screen clears
+# the password field on lock, unlock and sleep, see issue #45 / ADR 0005).
+# Both come from the same pinned SRPM, so the version guard below covers both.
 #
 # Guards against a silent downgrade: the builder stage is pinned to
 # cosmic-greeter-1.12.0-1.fc45's SRPM, but this final stage's base image tag
@@ -115,14 +138,22 @@ RUN set -eu; \
     rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-greeter > /tmp/cosmic-greeter-stock-version.txt; \
     test -s /tmp/cosmic-greeter-stock-version.txt; \
     sha256sum /usr/bin/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon-stock.sha256; \
-    test -s /tmp/cosmic-greeter-daemon-stock.sha256
-COPY --from=cosmic-greeter-daemon-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
-COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
-COPY --from=cosmic-greeter-daemon-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
+    test -s /tmp/cosmic-greeter-daemon-stock.sha256; \
+    sha256sum /usr/bin/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter-stock.sha256; \
+    test -s /tmp/cosmic-greeter-stock.sha256
+COPY --from=cosmic-greeter-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
+COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
+COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
+COPY --from=cosmic-greeter-builder /tmp/extracted/src/target/release/cosmic-greeter /usr/bin/cosmic-greeter
+COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter.sha256 /usr/share/fedora-mojo/cosmic-greeter.sha256
+COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-patch-count.txt /tmp/cosmic-greeter-patch-count.txt
 RUN set -eu; \
     patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
     [ "$patch_count" -eq 3 ] || { echo "Expected exactly 3 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    frontend_patch_count="$(cat /tmp/cosmic-greeter-patch-count.txt)"; \
+    [ "$frontend_patch_count" -eq 1 ] || { echo "Expected exactly 1 patch applied to the cosmic-greeter frontend, got $frontend_patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-patch-count.txt; \
     stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
     [ -n "$stock_version" ] || { echo "stock cosmic-greeter version capture was empty"; exit 1; }; \
     [ "$stock_version" = "1.12.0-1.fc45" ] || { echo "Base image ships cosmic-greeter $stock_version, builder stage is pinned to 1.12.0-1.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }; \
@@ -136,7 +167,15 @@ RUN set -eu; \
     [ "$actual" != "$stock" ] || { echo "cosmic-greeter-daemon binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     grep -q '/etc/cosmic-greeter-mojo.toml' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no mojo-config marker — the fork patch did not actually land in this binary"; exit 1; }; \
     grep -q 'org.freedesktop.sssd.infopipe' /usr/bin/cosmic-greeter-daemon || { echo "cosmic-greeter-daemon binary has no FreeIPA/InfoPipe marker — patch 0003 did not actually land in this binary"; exit 1; }; \
-    rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256
+    expected_fe="$(cat /usr/share/fedora-mojo/cosmic-greeter.sha256)"; \
+    [ -n "$expected_fe" ] || { echo "builder-stage cosmic-greeter checksum sidecar was empty"; exit 1; }; \
+    actual_fe="$(sha256sum /usr/bin/cosmic-greeter | cut -d' ' -f1)"; \
+    [ "$expected_fe" = "$actual_fe" ] || { echo "cosmic-greeter checksum mismatch after COPY"; exit 1; }; \
+    stock_fe="$(cat /tmp/cosmic-greeter-stock.sha256)"; \
+    [ -n "$stock_fe" ] || { echo "stock cosmic-greeter checksum capture was empty"; exit 1; }; \
+    [ "$actual_fe" != "$stock_fe" ] || { echo "cosmic-greeter binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
+    grep -q 'clearing typed password' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no lock-screen password-clearing marker — patches/cosmic-greeter/0001 did not actually land in this binary"; exit 1; }; \
+    rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256 /tmp/cosmic-greeter-stock.sha256
 
 # Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
 # for the keys this is admin-editable TOML, not greetd's own
@@ -277,6 +316,10 @@ RUN systemctl enable fedora-mojo-flatpak-remotes.service
 # the verified way to pin, since `flatpak install <ref> <commit>` rejects a
 # raw commit hash as an invalid app id. Both apps share the
 # org.gnome.Platform//50 runtime, which is pinned the same way.
+# The app pins run first with --no-deps, then the runtime pin: `flatpak
+# update <app>` otherwise also updates the app's runtime to Flathub's
+# latest, which silently undid the earlier runtime pin and failed the
+# show-commit check below once Flathub published a newer GNOME 50 runtime.
 #
 # Installing them also transitively pulls in GL/VAAPI/codec runtime
 # extensions. VAAPI.Intel is only auto-pulled when the build host has an
@@ -302,9 +345,9 @@ RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
     flatpak remote-add --if-not-exists flatpark /usr/share/fedora-mojo/flatpark.flatpakrepo; \
     flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
+    flatpak update -y --system --no-deps --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
+    flatpak update -y --system --no-deps --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
-    flatpak update -y --system --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
-    flatpak update -y --system --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
     flatpak update -y --system --commit=faea141e54b9c74e75d571e3b001d6a80f2b6757221fd8f29b937ff2486ee2b9 org.freedesktop.Platform.GL.default//25.08; \
     flatpak update -y --system --commit=ea550d0bdbaa416e3b9dbd51a55f5f73612e7c3fe9b1d3733791ed4004f3020b org.freedesktop.Platform.GL.default//25.08-extra; \
     flatpak update -y --system --commit=f68c296a49c549b75e104104d9e602b8d2992ccb94a9c3482a40b09e6d6492d7 org.freedesktop.Platform.VAAPI.Intel//25.08; \

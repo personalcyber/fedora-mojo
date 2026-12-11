@@ -13,5 +13,5 @@ A FreeIPA-managed Unix group whose membership grants a user a private, fully iso
 _Avoid_: Homebrew group
 
 **cosmic-greeter-mojo fork**:
-This project's rebuild of `cosmic-greeter-daemon` (only — the GUI frontend is untouched), patched to list FreeIPA/SSSD domain users on the login screen and to hide configured local accounts from it. Configured via `/etc/cosmic-greeter-mojo.toml` (`excluded_users`, `freeipa_enabled`); see ADR-0004.
+This project's rebuild of `cosmic-greeter-daemon`, patched to list FreeIPA/SSSD domain users on the login screen and to hide configured local accounts from it. The `cosmic-greeter` frontend is rebuilt from the same source with a separate lock-screen security patch (ADR-0005). Configured via `/etc/cosmic-greeter-mojo.toml` (`excluded_users`, `freeipa_enabled`); see ADR-0004.
 _Avoid_: confusing this with `/etc/greetd/cosmic-greeter.toml`, which is greetd's own unrelated session-launch config.
