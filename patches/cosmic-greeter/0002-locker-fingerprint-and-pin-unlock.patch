@@ -1,0 +1,450 @@
+diff --git a/i18n/en/cosmic_greeter.ftl b/i18n/en/cosmic_greeter.ftl
+index fa77b09..ba5b895 100644
+--- a/i18n/en/cosmic_greeter.ftl
++++ b/i18n/en/cosmic_greeter.ftl
+@@ -36,3 +36,4 @@ auth-error-credentials = Incorrect password. Please check your keyboard layout a
+ auth-error-denied = Access denied.
+ auth-error-maxtries = Too many failed authentication attempts.
+ auth-error-account = Account is unavailable or disabled.
++fingerprint-locked-out = Too many fingers did not match. Use your password or PIN.
+diff --git a/src/locker.rs b/src/locker.rs
+index 9bbcd88..4302faf 100644
+--- a/src/locker.rs
++++ b/src/locker.rs
+@@ -44,6 +44,111 @@ use crate::fl;
+ /// this duration before retrying.
+ const PAM_MIN_ATTEMPT_DURATION: Duration = Duration::from_millis(500);
+ 
++/// PAM service for the lock screen's password (and PIN) prompt.
++///
++/// Fedora Mojo: the login screen (greetd) keeps using `cosmic-greeter`; the
++/// lock screen gets its own service so it can accept a PIN without changing
++/// the login screen. Falls back to `cosmic-greeter` when the file is missing,
++/// so a missing file can never lock the user out.
++const UNLOCK_PAM_SERVICE: &str = "cosmic-greeter-unlock";
++const FALLBACK_PAM_SERVICE: &str = "cosmic-greeter";
++
++/// PAM service that only checks a fingerprint (pam_fprintd). It runs at the
++/// same time as the password prompt, so typing a password never waits on the
++/// fingerprint reader. Fingerprint unlock is off when the file is missing.
++const FINGERPRINT_PAM_SERVICE: &str = "cosmic-greeter-fingerprint";
++
++/// A fingerprint attempt that fails faster than this did not wait for a
++/// finger: no reader, no enrolled finger, or the reader is busy.
++const FINGERPRINT_QUICK_FAILURE: Duration = Duration::from_secs(5);
++/// Wait before retrying after a quick failure; doubles each time.
++const FINGERPRINT_RETRY_DELAY: Duration = Duration::from_secs(2);
++/// Stop trying the fingerprint reader for this lock after this many quick
++/// failures in a row (about a minute with the doubling delay).
++const FINGERPRINT_MAX_QUICK_FAILURES: u32 = 5;
++/// Wait after a finger that did not match, so the message can be read.
++const FINGERPRINT_NO_MATCH_DELAY: Duration = Duration::from_millis(1500);
++/// Stop accepting fingerprints for this lock after this many fingers that did
++/// not match. The password (or PIN) still works.
++const FINGERPRINT_MAX_FAILED_MATCHES: u32 = 5;
++
++fn pam_service_exists(service: &str) -> bool {
++    ["/etc/pam.d", "/usr/lib/pam.d"]
++        .iter()
++        .any(|dir| std::path::Path::new(dir).join(service).is_file())
++}
++
++fn unlock_pam_service() -> &'static str {
++    if pam_service_exists(UNLOCK_PAM_SERVICE) {
++        UNLOCK_PAM_SERVICE
++    } else {
++        tracing::warn!(
++            "PAM service {} not found, using {}",
++            UNLOCK_PAM_SERVICE,
++            FALLBACK_PAM_SERVICE
++        );
++        FALLBACK_PAM_SERVICE
++    }
++}
++
++/// What the fingerprint loop does after one fingerprint PAM attempt failed.
++#[derive(Debug, PartialEq, Eq)]
++enum FingerprintRetry {
++    /// Try again right away (the reader timed out waiting for a finger).
++    Now,
++    /// Try again after this delay.
++    After(Duration),
++    /// Stop using the fingerprint reader for this lock.
++    Stop,
++}
++
++/// pam_fprintd returns these when a finger was read but did not match.
++fn is_fingerprint_no_match(code: pam_client::ErrorCode) -> bool {
++    matches!(
++        code,
++        pam_client::ErrorCode::AUTH_ERR | pam_client::ErrorCode::MAXTRIES
++    )
++}
++
++/// Counts fingerprint failures for one lock and decides when to retry.
++#[derive(Debug, Default)]
++struct FingerprintRetryState {
++    quick_failures: u32,
++    failed_matches: u32,
++}
++
++impl FingerprintRetryState {
++    fn on_failure(&mut self, code: pam_client::ErrorCode, elapsed: Duration) -> FingerprintRetry {
++        match code {
++            _ if is_fingerprint_no_match(code) => {
++                self.quick_failures = 0;
++                self.failed_matches += 1;
++                if self.failed_matches >= FINGERPRINT_MAX_FAILED_MATCHES {
++                    FingerprintRetry::Stop
++                } else {
++                    // Leave "Failed to match fingerprint" up long enough to read
++                    FingerprintRetry::After(FINGERPRINT_NO_MATCH_DELAY)
++                }
++            }
++            // No reader, no enrolled finger, reader busy, timed out, resume...
++            _ if elapsed < FINGERPRINT_QUICK_FAILURE => {
++                self.quick_failures += 1;
++                if self.quick_failures >= FINGERPRINT_MAX_QUICK_FAILURES {
++                    FingerprintRetry::Stop
++                } else {
++                    FingerprintRetry::After(
++                        FINGERPRINT_RETRY_DELAY * 2u32.pow(self.quick_failures - 1),
++                    )
++                }
++            }
++            _ => {
++                self.quick_failures = 0;
++                FingerprintRetry::Now
++            }
++        }
++    }
++}
++
+ /// Overwrite a secret string's bytes with zeros, then empty it.
+ ///
+ /// Best effort only: earlier copies (widget state, the PAM channel, the
+@@ -161,11 +266,15 @@ fn pam_error_to_message(error: &pam_client::Error) -> String {
+     }
+ }
+ 
+-pub fn pam_thread(username: String, conversation: Conversation) -> Result<(), pam_client::Error> {
++pub fn pam_thread<C: pam_client::ConversationHandler>(
++    service: &str,
++    username: String,
++    conversation: C,
++) -> Result<(), pam_client::Error> {
+     //TODO: send errors to GUI, restart process
+ 
+     // Create PAM context
+-    let mut context = pam_client::Context::new("cosmic-greeter", Some(&username), conversation)?;
++    let mut context = pam_client::Context::new(service, Some(&username), conversation)?;
+ 
+     // Authenticate the user (ask for password, 2nd-factor token, fingerprint, etc.)
+     tracing::info!("authenticate");
+@@ -283,6 +392,48 @@ impl pam_client::ConversationHandler for Conversation {
+     }
+ }
+ 
++/// PAM conversation for the fingerprint-only service. It never answers a
++/// prompt (pam_fprintd does not ask for one); its messages ("Place your
++/// finger...", "Failed to match fingerprint") go to a status line of their
++/// own, so they never hide the password field.
++pub struct FingerprintConversation {
++    msg_tx: futures::channel::mpsc::Sender<cosmic::Action<Message>>,
++}
++
++impl FingerprintConversation {
++    fn status(&mut self, prompt_c: &CStr) {
++        let status = prompt_c.to_string_lossy().into_owned();
++        // The lock screen may be gone already (unlocked by password); then
++        // there is nobody left to tell.
++        let _ = futures::executor::block_on(async {
++            self.msg_tx
++                .send(cosmic::Action::App(Message::FingerprintStatus(Some(
++                    status,
++                ))))
++                .await
++        });
++    }
++}
++
++impl pam_client::ConversationHandler for FingerprintConversation {
++    fn prompt_echo_on(&mut self, prompt_c: &CStr) -> Result<CString, pam_client::ErrorCode> {
++        tracing::warn!("fingerprint PAM service asked for input: {:?}", prompt_c);
++        Err(pam_client::ErrorCode::CONV_ERR)
++    }
++    fn prompt_echo_off(&mut self, prompt_c: &CStr) -> Result<CString, pam_client::ErrorCode> {
++        tracing::warn!("fingerprint PAM service asked for a secret: {:?}", prompt_c);
++        Err(pam_client::ErrorCode::CONV_ERR)
++    }
++    fn text_info(&mut self, prompt_c: &CStr) {
++        tracing::info!("fingerprint text_info {:?}", prompt_c);
++        self.status(prompt_c);
++    }
++    fn error_msg(&mut self, prompt_c: &CStr) {
++        tracing::info!("fingerprint error_msg {:?}", prompt_c);
++        self.status(prompt_c);
++    }
++}
++
+ #[derive(Clone)]
+ pub struct Flags {
+     user_data: UserData,
+@@ -314,6 +465,7 @@ pub enum Message {
+     Suspend,
+     TimeAppletConfig(TimeAppletConfig),
+     Error(String),
++    FingerprintStatus(Option<String>),
+     Lock,
+     Unlock,
+ }
+@@ -353,6 +505,7 @@ pub struct App {
+     inhibit_opt: Option<Arc<OwnedFd>>,
+     value_tx_opt: Option<mpsc::Sender<String>>,
+     authenticating: bool,
++    fingerprint_status: Option<String>,
+ }
+ 
+ impl App {
+@@ -627,6 +780,14 @@ impl App {
+                 }
+             }
+ 
++            if let Some(status) = &self.fingerprint_status {
++                column = column.push(
++                    widget::container(widget::text(status))
++                        .width(Length::Fill)
++                        .align_x(Alignment::Center),
++                );
++            }
++
+             // Show either authenticating message or error message in the same location
+             if self.authenticating {
+                 column = column.push(
+@@ -742,6 +903,7 @@ impl cosmic::Application for App {
+             inhibit_opt: None,
+             value_tx_opt: None,
+             authenticating: false,
++            fingerprint_status: None,
+         };
+ 
+         let task = if cfg!(feature = "logind") && app.flags.logind_available {
+@@ -972,6 +1134,100 @@ impl cosmic::Application for App {
+                                     }
+                                 };
+ 
++                                // Listen for a finger at the same time as the
++                                // password prompt. This never finishes on its
++                                // own; it ends with the lock screen.
++                                let fingerprint_future = {
++                                    let mut msg_tx = msg_tx.clone();
++                                    let username = username.clone();
++                                    async move {
++                                        if !pam_service_exists(FINGERPRINT_PAM_SERVICE) {
++                                            tracing::info!(
++                                                "PAM service {} not found, fingerprint unlock off",
++                                                FINGERPRINT_PAM_SERVICE
++                                            );
++                                            return futures::future::pending::<()>().await;
++                                        }
++                                        let mut retry_state = FingerprintRetryState::default();
++                                        loop {
++                                            let attempt_start = tokio::time::Instant::now();
++                                            let res = {
++                                                let username = username.clone();
++                                                let msg_tx = msg_tx.clone();
++                                                task::spawn_blocking(move || {
++                                                    pam_thread(
++                                                        FINGERPRINT_PAM_SERVICE,
++                                                        username,
++                                                        FingerprintConversation { msg_tx },
++                                                    )
++                                                })
++                                                .await
++                                            };
++                                            let retry = match res {
++                                                Ok(Ok(())) => {
++                                                    tracing::info!(
++                                                        "successfully authenticated by fingerprint"
++                                                    );
++                                                    let _ = msg_tx
++                                                        .send(cosmic::Action::App(Message::Unlock))
++                                                        .await;
++                                                    break;
++                                                }
++                                                Ok(Err(err)) => {
++                                                    tracing::info!(
++                                                        "fingerprint authentication error: {}",
++                                                        err
++                                                    );
++                                                    let code = err.code();
++                                                    if !is_fingerprint_no_match(code) {
++                                                        // Drop "Place your finger..." once
++                                                        // the reader stopped listening;
++                                                        // a no-match message stays up.
++                                                        let _ = msg_tx
++                                                            .send(cosmic::Action::App(
++                                                                Message::FingerprintStatus(None),
++                                                            ))
++                                                            .await;
++                                                    }
++                                                    retry_state
++                                                        .on_failure(code, attempt_start.elapsed())
++                                                }
++                                                Err(err) => {
++                                                    tracing::warn!(
++                                                        "fingerprint PAM thread failed: {}",
++                                                        err
++                                                    );
++                                                    FingerprintRetry::Stop
++                                                }
++                                            };
++                                            match retry {
++                                                FingerprintRetry::Now => {}
++                                                FingerprintRetry::After(delay) => {
++                                                    tokio::time::sleep(delay).await;
++                                                }
++                                                FingerprintRetry::Stop => {
++                                                    if retry_state.failed_matches
++                                                        >= FINGERPRINT_MAX_FAILED_MATCHES
++                                                    {
++                                                        let _ = msg_tx
++                                                            .send(cosmic::Action::App(
++                                                                Message::FingerprintStatus(Some(
++                                                                    fl!("fingerprint-locked-out"),
++                                                                )),
++                                                            ))
++                                                            .await;
++                                                    }
++                                                    tracing::info!(
++                                                        "fingerprint unlock stopped for this lock"
++                                                    );
++                                                    break;
++                                                }
++                                            }
++                                        }
++                                        futures::future::pending::<()>().await
++                                    }
++                                };
++
+                                 let pam_future = async {
+                                     loop {
+                                         let attempt_start = tokio::time::Instant::now();
+@@ -986,6 +1242,7 @@ impl cosmic::Application for App {
+                                             let msg_tx = msg_tx.clone();
+                                             task::spawn_blocking(move || {
+                                                 pam_thread(
++                                                    unlock_pam_service(),
+                                                     username,
+                                                     Conversation { msg_tx, value_rx },
+                                                 )
+@@ -1021,7 +1278,12 @@ impl cosmic::Application for App {
+ 
+                                 futures::pin_mut!(heartbeat_future);
+                                 futures::pin_mut!(pam_future);
+-                                futures::future::select(heartbeat_future, pam_future).await;
++                                futures::pin_mut!(fingerprint_future);
++                                futures::future::select(
++                                    heartbeat_future,
++                                    futures::future::select(pam_future, fingerprint_future),
++                                )
++                                .await;
+                             },
+                         ))
+                         .abortable();
+@@ -1183,12 +1445,16 @@ impl cosmic::Application for App {
+                 self.common.error_opt = Some(error);
+                 self.authenticating = false;
+             }
++            Message::FingerprintStatus(status) => {
++                self.fingerprint_status = status;
++            }
+             Message::Lock => match self.state {
+                 State::Unlocked => {
+                     tracing::info!("session locking");
+                     self.state = State::Locking;
+                     // Clear errors
+                     self.common.error_opt = None;
++                    self.fingerprint_status = None;
+                     // Clear value_tx
+                     self.value_tx_opt = None;
+                     // Reset authenticating state
+@@ -1224,6 +1490,7 @@ impl cosmic::Application for App {
+                         self.state = State::Unlocking;
+                         // Clear errors
+                         self.common.error_opt = None;
++                        self.fingerprint_status = None;
+                         // Clear value_tx
+                         self.value_tx_opt = None;
+                         // Stop authenticating
+@@ -1367,4 +1634,70 @@ mod tests {
+         clear_prompt(&mut prompt_opt);
+         assert_eq!(prompt_opt, None);
+     }
++
++    #[test]
++    fn fingerprint_timeout_retries_now() {
++        let mut state = FingerprintRetryState::default();
++        let retry = state.on_failure(
++            pam_client::ErrorCode::AUTHINFO_UNAVAIL,
++            Duration::from_secs(30),
++        );
++        assert_eq!(retry, FingerprintRetry::Now);
++    }
++
++    #[test]
++    fn fingerprint_quick_failures_back_off_then_stop() {
++        let mut state = FingerprintRetryState::default();
++        let quick = Duration::from_millis(100);
++        let code = pam_client::ErrorCode::AUTHINFO_UNAVAIL;
++        assert_eq!(
++            state.on_failure(code, quick),
++            FingerprintRetry::After(Duration::from_secs(2))
++        );
++        assert_eq!(
++            state.on_failure(code, quick),
++            FingerprintRetry::After(Duration::from_secs(4))
++        );
++        assert_eq!(
++            state.on_failure(code, quick),
++            FingerprintRetry::After(Duration::from_secs(8))
++        );
++        assert_eq!(
++            state.on_failure(code, quick),
++            FingerprintRetry::After(Duration::from_secs(16))
++        );
++        assert_eq!(state.on_failure(code, quick), FingerprintRetry::Stop);
++    }
++
++    #[test]
++    fn fingerprint_slow_failure_resets_backoff() {
++        let mut state = FingerprintRetryState::default();
++        let code = pam_client::ErrorCode::AUTHINFO_UNAVAIL;
++        for _ in 0..4 {
++            state.on_failure(code, Duration::from_millis(100));
++        }
++        assert_eq!(
++            state.on_failure(code, Duration::from_secs(30)),
++            FingerprintRetry::Now
++        );
++        assert_eq!(
++            state.on_failure(code, Duration::from_millis(100)),
++            FingerprintRetry::After(Duration::from_secs(2))
++        );
++    }
++
++    #[test]
++    fn fingerprint_stops_after_too_many_failed_matches() {
++        let mut state = FingerprintRetryState::default();
++        for _ in 1..FINGERPRINT_MAX_FAILED_MATCHES {
++            assert_eq!(
++                state.on_failure(pam_client::ErrorCode::MAXTRIES, Duration::from_secs(1)),
++                FingerprintRetry::After(FINGERPRINT_NO_MATCH_DELAY)
++            );
++        }
++        assert_eq!(
++            state.on_failure(pam_client::ErrorCode::AUTH_ERR, Duration::from_secs(1)),
++            FingerprintRetry::Stop
++        );
++    }
+ }

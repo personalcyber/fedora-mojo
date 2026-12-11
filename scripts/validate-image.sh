@@ -20,6 +20,21 @@ check() {
   fi
 }
 
+# check_script <description> <file>: like check, but runs a script file
+# inside the image (fed on stdin), for checks too long for one command line.
+check_script() {
+  local description="$1"
+  local file="$2"
+  local output
+  if output=$(podman run --rm -i "$IMAGE" bash -s < "$file" 2>&1); then
+    echo "PASS: $description"
+  else
+    echo "FAIL: $description"
+    echo "$output" | sed 's/^/  /'
+    failures=$((failures + 1))
+  fi
+}
+
 check_recipe_syntax() {
   local recipe="$1"
   # Header-line match is a prefix regex, not an exact ':' match, so this
@@ -303,6 +318,38 @@ check "upower supports charge limits (version and battery hwdb), used by ujust b
    grep -n CHARGE_LIMIT /usr/lib/udev/hwdb.d/60-upower-battery.hwdb >&2"
 
 check_recipe_syntax "battery-limit"
+
+# Fingerprint and PIN unlock for the lock screen (issue #44, ADR 0007).
+check "fprintd and its PAM module present" \
+  "rpm -q fprintd fprintd-pam && test -f /usr/lib64/security/pam_fprintd.so"
+
+check "cosmic-greeter binary contains the fingerprint/PIN unlock marker" \
+  "grep -q 'cosmic-greeter-fingerprint' /usr/bin/cosmic-greeter && grep -q 'cosmic-greeter-unlock' /usr/bin/cosmic-greeter"
+
+check "lock screen PAM services shipped (PIN then password; fingerprint only)" \
+  "grep -Eq '^auth +\\[success=done default=ignore\\] +pam_exec.so quiet expose_authtok /usr/libexec/fedora-mojo/pin-auth verify' /etc/pam.d/cosmic-greeter-unlock && \
+   grep -Eq '^auth +include +password-auth' /etc/pam.d/cosmic-greeter-unlock && \
+   grep -Eq '^auth +\\[success=done default=die\\] +pam_fprintd.so' /etc/pam.d/cosmic-greeter-fingerprint && \
+   ! grep -q pam_fprintd /etc/pam.d/cosmic-greeter-unlock"
+
+# The login screen (greetd) and sudo/su/sshd must not accept a PIN.
+check "PIN is only wired into the lock screen service" \
+  "[ \"\$(grep -rl 'pin-auth' /etc/pam.d /usr/lib/pam.d 2>/dev/null)\" = /etc/pam.d/cosmic-greeter-unlock ]"
+
+check "login screen still uses the stock cosmic-greeter PAM service" \
+  "grep -q 'service = \"cosmic-greeter\"' /etc/greetd/cosmic-greeter.toml && ! grep -q 'pin-auth' /etc/pam.d/cosmic-greeter"
+
+check "pin-auth helper installed and its scrypt hash works" \
+  "test -x /usr/libexec/fedora-mojo/pin-auth && python3 -I -c 'import hashlib; hashlib.scrypt(b\"0\", salt=b\"0\", n=2**14, r=8, p=1, maxmem=64*1024*1024)'"
+
+# End to end in the image, through the real PAM stack: a throwaway user
+# sets a PIN; cosmic-greeter-unlock then accepts the PIN and the password,
+# refuses wrong ones, and locks the PIN after 5 wrong tries.
+check_script "cosmic-greeter-unlock accepts the PIN or the password, and locks the PIN after 5 misses" \
+  "$(dirname "$0")/test-pin-pam.sh"
+
+check_recipe_syntax "fingerprint"
+check_recipe_syntax "pin"
 
 check "bootc default root filesystem set (needed by bootc-image-builder)" \
   "grep -qx 'type = \"xfs\"' /usr/lib/bootc/install/00-fedora-mojo.toml"

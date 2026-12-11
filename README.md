@@ -136,7 +136,7 @@ re-verifies the image on every change before it's published.
   `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
   `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
   `clean-system`, `admin-group`, `toggle-tpm2`, `hibernate-setup`,
-  `battery-limit`, ...). Bare `ujust` lists them too, and extra
+  `battery-limit`, `fingerprint`, `pin`, ...). Bare `ujust` lists them too, and extra
   recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and
@@ -391,6 +391,36 @@ apply a change.
 - A value of the wrong type (for example `excluded_users = "bob"`) is logged
   and treated as empty. A TOML syntax error resets both keys to their
   defaults, which turns `freeipa_enabled` back off.
+
+#### Lock screen: unlock with a fingerprint or a PIN (optional)
+
+Each user can unlock the **lock screen** with a fingerprint, a PIN, or
+their password. The **login screen** after a boot or logout always asks
+for the password, because only the password unlocks the keyring and gets
+a Kerberos ticket for FreeIPA users (the Mac model). Nothing here changes
+`sudo`, `su`, SSH or admin prompts: they still need the password. See
+[`docs/adr/0007-fingerprint-and-pin-on-the-lock-screen-only.md`](docs/adr/0007-fingerprint-and-pin-on-the-lock-screen-only.md).
+
+- **Fingerprint:** run `ujust fingerprint` as yourself and touch the sensor
+  when asked. Then lock the screen and touch the sensor to unlock; the
+  password field keeps working while the reader listens. After 5 fingers
+  that don't match, the lock screen stops listening until the next lock.
+  `ujust fingerprint --list` shows enrolled fingers and
+  `ujust fingerprint --remove` deletes them. Needs a reader that
+  [libfprint supports](https://fprint.freedesktop.org/supported-devices.html);
+  without one nothing changes.
+- **PIN:** run `ujust pin` as yourself and type a 6 to 12 digit PIN twice.
+  On the lock screen, type the PIN into the password field. After 5 wrong
+  PINs the PIN stops working until you unlock once with your password.
+  `ujust pin --status` shows whether one is set, `ujust pin --remove`
+  deletes it. The PIN is stored as a hash in
+  `~/.local/share/fedora-mojo/pin`; don't reuse a bank card PIN.
+- FreeIPA users can use both after their first login on the machine.
+  Fingerprints are kept per machine in `/var/lib/fprint`, so enroll on
+  each machine.
+- To reset someone's PIN (for example if they forgot their password and
+  you reset it), deleting `~user/.local/share/fedora-mojo/pin` is enough;
+  their password always unlocks the lock screen.
 
 ### 5. Ongoing updates
 

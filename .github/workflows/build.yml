@@ -20,6 +20,9 @@ jobs:
       - name: Test updater script
         run: ./scripts/test-update-all.sh
 
+      - name: Test lock screen PIN helper
+        run: ./scripts/test-pin-auth.sh
+
       - name: Build image
         run: podman build -t fedora-mojo:ci -f Containerfile .
 

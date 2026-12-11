@@ -522,3 +522,49 @@ toggle-tpm2:
     rpm-ostree initramfs --enable
     echo "TPM2 auto-unlock enabled. Reboot to finish; run this recipe again to turn it off."
     echo "If the disk ever asks for the passphrase after a firmware or Secure Boot change, just enter it."
+
+# Fingerprint unlock for the lock screen (ADR 0007): enroll a finger for
+# your own account with fprintd. The login screen still asks for your
+# password. `ujust fingerprint --remove` deletes all your enrolled fingers.
+fingerprint *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "Run this as yourself, not as root or with sudo." >&2
+        exit 1
+    fi
+    case "{{args}}" in
+        "")
+            fprintd-list "$USER" || true
+            echo "Touch the sensor when asked (it takes several touches)."
+            fprintd-enroll
+            echo "Done. Lock the screen (Super+Escape) and touch the sensor to unlock."
+            ;;
+        --remove)
+            fprintd-delete "$USER"
+            ;;
+        --list)
+            fprintd-list "$USER"
+            ;;
+        *)
+            echo "Usage: ujust fingerprint [--list | --remove]" >&2
+            exit 2
+            ;;
+    esac
+
+# Lock screen PIN (ADR 0007): 6 to 12 digits, typed into the lock screen's
+# password field. Locks after 5 wrong tries until you unlock with your
+# password. The login screen still asks for your password.
+# `ujust pin --remove` deletes it, `ujust pin --status` shows it.
+pin *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{args}}" in
+        "") exec /usr/libexec/fedora-mojo/pin-auth set ;;
+        --remove) exec /usr/libexec/fedora-mojo/pin-auth remove ;;
+        --status) exec /usr/libexec/fedora-mojo/pin-auth status ;;
+        *)
+            echo "Usage: ujust pin [--status | --remove]" >&2
+            exit 2
+            ;;
+    esac
