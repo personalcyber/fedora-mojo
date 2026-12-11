@@ -241,7 +241,8 @@ battery-limit *args:
     HWDB=/etc/udev/hwdb.d/61-fedora-mojo-charge-limit.hwdb
     UP=org.freedesktop.UPower
     batteries() { upower -e | grep '/battery_' || true; }
-    prop() { busctl get-property "$UP" "$1" "$UP.Device" "$2" | awk '{print $2}'; }
+    # upower reports a threshold it leaves to the firmware as G_MAXUINT.
+    prop() { busctl get-property "$UP" "$1" "$UP.Device" "$2" | awk '{print ($2 == 4294967295 ? "firmware" : $2)}'; }
     show() {
         local found=0 dev
         for dev in $(batteries); do

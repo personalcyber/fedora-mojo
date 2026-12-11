@@ -294,8 +294,13 @@ check "thermald skipped on non-Intel CPUs and in VMs" \
 check "thermald unit passes systemd-analyze verify" \
   "systemd-analyze verify /usr/lib/systemd/system/thermald.service"
 
-check "upower supports charge limits (EnableChargeThreshold + battery hwdb), used by ujust battery-limit" \
-  "grep -q EnableChargeThreshold /usr/libexec/upowerd && grep -q CHARGE_LIMIT /usr/lib/udev/hwdb.d/60-upower-battery.hwdb"
+# upower >= 1.90.5 has the charge-limit D-Bus API (EnableChargeThreshold)
+# and reads CHARGE_LIMIT from its battery hwdb. Prints what it found so a
+# failure says which part is missing.
+check "upower supports charge limits (version and battery hwdb), used by ujust battery-limit" \
+  "v=\$(rpm -q --qf '%{VERSION}' upower); echo \"upower \$v\" >&2; \
+   [ \"\$(printf '%s\\n' 1.90.5 \"\$v\" | sort -V | head -1)\" = 1.90.5 ] && \
+   grep -n CHARGE_LIMIT /usr/lib/udev/hwdb.d/60-upower-battery.hwdb >&2"
 
 check_recipe_syntax "battery-limit"
 
