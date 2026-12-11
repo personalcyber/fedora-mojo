@@ -54,6 +54,11 @@ RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-polici
 # first, then frontend patches; each set is counted separately so the final
 # stage can prove both landed.
 #
+# The frontend's build.rs asks git for VERGEN_GIT_SHA/VERGEN_GIT_COMMIT_DATE
+# (shown by `cosmic-greeter --version`) unless they are set, and the SRPM
+# tarball has no .git, so they are pinned below to upstream's epoch-1.12.0
+# tag commit. Bump them with the SRPM pin.
+#
 # The SRPM is checksum-pinned to the exact NEVRA this image's base
 # (quay.io/fedora-ostree-desktops/cosmic-atomic:45) ships — verified
 # directly, both match cosmic-greeter-1.12.0-1.fc45. If Fedora ships a newer
@@ -92,6 +97,7 @@ RUN set -eu; \
     frontend_patch_count=0; \
     for p in /tmp/patches-frontend/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; frontend_patch_count=$((frontend_patch_count + 1)); done; \
     echo "$frontend_patch_count" > /tmp/cosmic-greeter-patch-count.txt; \
+    export VERGEN_GIT_SHA=d01786a53f82e1f1ad1fa9ca1634f0a4906fd84c VERGEN_GIT_COMMIT_DATE=2026-11-24; \
     cargo test --release --offline -p cosmic-greeter-daemon; \
     cargo test --release --offline -p cosmic-greeter --lib; \
     cargo build --release --offline -p cosmic-greeter-daemon -p cosmic-greeter; \
