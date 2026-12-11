@@ -1,0 +1,185 @@
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 040d9c9..1f6ac5b 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -68,6 +68,73 @@ enum GreeterError {
+     RunAsUser(String),
+ }
+ 
++// A domain (FreeIPA/SSSD) user's home is only read when it already exists on
++// this machine, is a real directory (not a symlink) and is owned by that user.
++// That limits it to people who have signed in here before, and never makes the
++// daemon reach for a home it would have to create.
++fn domain_home_ready(user: &pwd::Passwd) -> bool {
++    user.uid != 0 && user.gid != 0 && home_owned_by(std::path::Path::new(&user.dir), user.uid)
++}
++
++fn home_owned_by(dir: &std::path::Path, uid: u32) -> bool {
++    use std::os::unix::fs::MetadataExt;
++    match std::fs::symlink_metadata(dir) {
++        Ok(meta) => meta.is_dir() && meta.uid() == uid,
++        Err(_) => false,
++    }
++}
++
++// Same identity switch as run_as_user, for domain users only: if the switch
++// itself fails (for example SSSD can't resolve the user's groups) this puts the
++// root identity back and returns an error instead of panicking, so one domain
++// user can't take the whole login screen's user list down with it.
++fn try_run_as_user<F: FnOnce() -> T, T>(user: &pwd::Passwd, f: F) -> Result<T, io::Error> {
++    use nix::unistd::{Gid, Uid, getgroups, initgroups, setegid, seteuid, setgroups};
++
++    if user.uid == 0 || user.gid == 0 {
++        return Err(io::Error::other("refusing to switch to a root uid or gid"));
++    }
++    let name_c = CString::new(&*user.name).map_err(io::Error::other)?;
++
++    let root_home_opt = env::var_os("HOME");
++    let root_groups = getgroups().map_err(io::Error::from)?;
++
++    if let Err(err) = initgroups(&name_c, Gid::from_raw(user.gid)) {
++        setgroups(&root_groups).expect("failed to restore root supplementary groups");
++        return Err(io::Error::from(err));
++    }
++    if let Err(err) = setegid(Gid::from_raw(user.gid)) {
++        setgroups(&root_groups).expect("failed to restore root supplementary groups");
++        return Err(io::Error::from(err));
++    }
++    if let Err(err) = seteuid(Uid::from_raw(user.uid)) {
++        setegid(Gid::from_raw(0)).expect("failed to restore root gid");
++        setgroups(&root_groups).expect("failed to restore root supplementary groups");
++        return Err(io::Error::from(err));
++    }
++
++    unsafe {
++        env::set_var("HOME", &user.dir);
++    }
++
++    let t = f();
++
++    seteuid(Uid::from_raw(0)).expect("failed to restore root uid");
++    setegid(Gid::from_raw(0)).expect("failed to restore root gid");
++    setgroups(&root_groups).expect("failed to restore root supplementary groups");
++
++    match root_home_opt {
++        Some(root_home) => unsafe {
++            env::set_var("HOME", root_home);
++        },
++        None => unsafe {
++            env::remove_var("HOME");
++        },
++    }
++
++    Ok(t)
++}
++
+ struct GreeterProxy;
+ 
+ #[zbus::interface(name = "com.system76.CosmicGreeter")]
+@@ -85,8 +152,8 @@ impl GreeterProxy {
+ 
+         let mojo_config = mojo_config::MojoConfig::load();
+ 
+-        // Domain users never get run_as_user: merge_users drops any domain entry
+-        // whose name matches a local account, so a name in this set is local.
++        // merge_users drops any domain entry whose name matches a local
++        // account, so a name in this set is local; anything else is a domain user.
+         let local_names: std::collections::HashSet<String> =
+             users.iter().map(|u| u.name.clone()).collect();
+ 
+@@ -105,6 +172,18 @@ impl GreeterProxy {
+                 //IMPORTANT: Assume the identity of the user to ensure we don't read user file data as root
+                 run_as_user(&user, || user_data.load_config_as_user())
+                     .map_err(|err| GreeterError::RunAsUser(err.to_string()))?;
++            } else if domain_home_ready(&user) {
++                // A domain user who has signed in on this machine before: read
++                // their theme and wallpaper the same way as a local user's, so
++                // the login screen looks like their lock screen. A user with no
++                // home here yet keeps the defaults (cosmic-config would try to
++                // create ~/.config/cosmic and fail).
++                if let Err(err) = try_run_as_user(&user, || user_data.load_config_as_user()) {
++                    warn!(
++                        "not loading settings for domain user {}: {err}",
++                        user.name
++                    );
++                }
+             }
+ 
+             user_datas.push(user_data);
+@@ -214,3 +293,76 @@ mod exclusion_tests {
+         assert_eq!(names, vec!["alice".to_string(), "bob".to_string()]);
+     }
+ }
++
++#[cfg(test)]
++mod domain_home_tests {
++    use super::{domain_home_ready, home_owned_by, try_run_as_user};
++    use std::os::unix::fs::MetadataExt;
++
++    fn scratch_dir(tag: &str) -> std::path::PathBuf {
++        let dir = std::env::temp_dir().join(format!(
++            "mojo-domain-home-{tag}-{}",
++            std::process::id()
++        ));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn passwd(uid: u32, dir: &std::path::Path) -> pwd::Passwd {
++        pwd::Passwd {
++            name: "jsmith".to_string(),
++            passwd: None,
++            uid,
++            gid: uid,
++            gecos: None,
++            dir: dir.to_string_lossy().into_owned(),
++            shell: "/bin/bash".to_string(),
++        }
++    }
++
++    #[test]
++    fn home_owned_by_its_user_is_ready() {
++        let dir = scratch_dir("owned");
++        let owner = std::fs::metadata(&dir).unwrap().uid();
++        assert!(home_owned_by(&dir, owner));
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn home_owned_by_someone_else_is_not_ready() {
++        let dir = scratch_dir("other");
++        let owner = std::fs::metadata(&dir).unwrap().uid();
++        assert!(!home_owned_by(&dir, owner.wrapping_add(1)));
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn missing_home_is_not_ready() {
++        let dir = std::env::temp_dir().join("mojo-domain-home-does-not-exist");
++        assert!(!home_owned_by(&dir, 1714200005));
++        assert!(!domain_home_ready(&passwd(1714200005, &dir)));
++    }
++
++    #[test]
++    fn symlinked_home_is_not_ready() {
++        let dir = scratch_dir("target");
++        let link = std::env::temp_dir().join(format!("mojo-domain-home-link-{}", std::process::id()));
++        let _ = std::fs::remove_file(&link);
++        std::os::unix::fs::symlink(&dir, &link).unwrap();
++        let owner = std::fs::metadata(&dir).unwrap().uid();
++        assert!(!home_owned_by(&link, owner));
++        std::fs::remove_file(&link).unwrap();
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn root_ids_are_never_ready_or_switched_to() {
++        let dir = scratch_dir("root");
++        assert!(!domain_home_ready(&passwd(0, &dir)));
++        let ran = std::cell::Cell::new(false);
++        assert!(try_run_as_user(&passwd(0, &dir), || ran.set(true)).is_err());
++        assert!(!ran.get());
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++}

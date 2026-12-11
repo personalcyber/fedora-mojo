@@ -373,6 +373,9 @@ apply a change.
     machine. A brand-new domain user still has to type their username
     manually the first time; after that, they appear in the list on that
     machine going forward, including from a cold boot.
+  - Once a domain user has signed in on the machine, the login screen shows
+    their own wallpaper and theme, so it matches their lock screen. Before
+    that (no home directory yet) it shows the COSMIC defaults. See ADR 0008.
   - On every boot, SSSD's domain backend takes several seconds to come
     online after starting, during which this query returns successfully
     but empty — not an error. The daemon retries for up to ~7.5 seconds to
