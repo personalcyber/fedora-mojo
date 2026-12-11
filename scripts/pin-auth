@@ -1,0 +1,245 @@
+#!/usr/bin/python3 -I
+"""Lock-screen PIN for Fedora Mojo (ADR 0007).
+
+    pin-auth set       ask for a new PIN (twice) and save it
+    pin-auth remove    delete the PIN
+    pin-auth status    say whether a PIN is set and whether it is locked
+    pin-auth verify    PAM (pam_exec expose_authtok, auth): is the token on
+                       stdin this user's PIN?
+    pin-auth reset     PAM (pam_exec, account): a login succeeded, so clear
+                       the wrong-PIN counter
+
+The PIN only works in the lock screen's PAM service (cosmic-greeter-unlock),
+which runs as the locked user, so the PIN lives in that user's own home:
+~/.local/share/fedora-mojo/pin (scrypt hash) and pin-failures (counter).
+`verify` refuses to read another user's PIN, so the PIN can never be used by
+a service that runs as root (login screen, sudo, su, sshd, polkit).
+
+After MAX_FAILURES wrong PINs in a row the PIN stops working until the
+user unlocks with the password (`reset`). Only tokens that look like a PIN
+(digits only, MIN_LEN..MAX_LEN long) count as a wrong PIN, so a mistyped
+password does not use up PIN attempts.
+
+--store DIR overrides the store directory (tests only).
+"""
+
+import fcntl
+import getpass
+import hashlib
+import hmac
+import os
+import pwd
+import secrets
+import sys
+
+MIN_LEN = 6
+MAX_LEN = 12
+MAX_FAILURES = 5
+# scrypt cost: about 50 ms on a laptop. The lockout, not the hash, is what
+# protects a 6-digit PIN; the hash keeps the PIN itself off the disk.
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+
+def store_dir(user, override):
+    if override:
+        return override
+    return os.path.join(user.pw_dir, ".local", "share", "fedora-mojo")
+
+
+def looks_like_pin(token):
+    return token.isascii() and token.isdigit() and MIN_LEN <= len(token) <= MAX_LEN
+
+
+def hash_pin(pin, salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):
+    return hashlib.scrypt(pin.encode(), salt=salt, n=n, r=r, p=p, maxmem=SCRYPT_MAXMEM, dklen=32)
+
+
+def read_hash(path):
+    """Return (n, r, p, salt, digest), or None when there is no valid PIN."""
+    try:
+        with open(path, encoding="ascii") as f:
+            scheme, n, r, p, salt, digest = f.read().strip().split("$")
+        if scheme != "scrypt":
+            return None
+        return int(n), int(r), int(p), bytes.fromhex(salt), bytes.fromhex(digest)
+    except (OSError, ValueError):
+        return None
+
+
+def write_private(path, text):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+class Failures:
+    """The wrong-PIN counter, locked while in use."""
+
+    def __init__(self, path):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        self.f = os.fdopen(fd, "r+", encoding="ascii")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def get(self):
+        self.f.seek(0)
+        try:
+            return int(self.f.read().strip() or 0)
+        except ValueError:
+            # A damaged counter must not unlock the PIN again
+            return MAX_FAILURES
+
+    def set(self, value):
+        self.f.seek(0)
+        self.f.truncate()
+        self.f.write(f"{value}\n")
+        self.f.flush()
+        os.fsync(self.f.fileno())
+
+    def close(self):
+        self.f.close()
+
+
+def pam_user():
+    """The PAM user, who must be the user this process runs as."""
+    name = os.environ.get("PAM_USER", "")
+    try:
+        user = pwd.getpwnam(name)
+    except KeyError:
+        return None
+    if user.pw_uid != os.geteuid():
+        return None
+    return user
+
+
+def verify(store):
+    user = pam_user()
+    if user is None:
+        return 1
+    token = sys.stdin.buffer.read(4096).split(b"\0", 1)[0].decode("utf-8", "replace")
+    token = token.rstrip("\n")
+    if not looks_like_pin(token):
+        return 1
+    directory = store_dir(user, store)
+    stored = read_hash(os.path.join(directory, "pin"))
+    if stored is None:
+        return 1
+    n, r, p, salt, digest = stored
+    failures = Failures(os.path.join(directory, "pin-failures"))
+    try:
+        if failures.get() >= MAX_FAILURES:
+            return 1
+        if hmac.compare_digest(hash_pin(token, salt, n, r, p), digest):
+            failures.set(0)
+            return 0
+        failures.set(failures.get() + 1)
+        return 1
+    finally:
+        failures.close()
+
+
+def reset(store):
+    user = pam_user()
+    if user is None:
+        return 0
+    path = os.path.join(store_dir(user, store), "pin-failures")
+    if os.path.exists(path):
+        failures = Failures(path)
+        try:
+            failures.set(0)
+        finally:
+            failures.close()
+    return 0
+
+
+def current_user():
+    return pwd.getpwuid(os.getuid())
+
+
+def set_pin(store):
+    if os.getuid() == 0:
+        print("Run this as the user whose lock screen PIN you are setting, not as root.", file=sys.stderr)
+        return 1
+    print(f"The PIN unlocks the lock screen only. Use {MIN_LEN} to {MAX_LEN} digits, and not your bank card PIN.")
+    print(f"After {MAX_FAILURES} wrong PINs, the lock screen needs your password again.")
+    pin = getpass.getpass("New PIN: ")
+    if not looks_like_pin(pin):
+        print(f"A PIN must be {MIN_LEN} to {MAX_LEN} digits.", file=sys.stderr)
+        return 1
+    if len(set(pin)) == 1 or pin in "01234567890123456789" or pin in "98765432109876543210":
+        print("That PIN is too easy to guess.", file=sys.stderr)
+        return 1
+    if getpass.getpass("Repeat PIN: ") != pin:
+        print("The PINs did not match.", file=sys.stderr)
+        return 1
+    directory = store_dir(current_user(), store)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    salt = secrets.token_bytes(16)
+    digest = hash_pin(pin, salt)
+    write_private(
+        os.path.join(directory, "pin"),
+        f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${digest.hex()}\n",
+    )
+    write_private(os.path.join(directory, "pin-failures"), "0\n")
+    print("PIN set. Lock the screen and type the PIN in the password field to unlock.")
+    return 0
+
+
+def remove_pin(store):
+    directory = store_dir(current_user(), store)
+    removed = False
+    for name in ("pin", "pin-failures"):
+        try:
+            os.remove(os.path.join(directory, name))
+            removed = True
+        except FileNotFoundError:
+            pass
+    print("PIN removed." if removed else "No PIN was set.")
+    return 0
+
+
+def status(store):
+    directory = store_dir(current_user(), store)
+    if read_hash(os.path.join(directory, "pin")) is None:
+        print("No lock screen PIN is set. Set one with: ujust set-pin")
+        return 0
+    path = os.path.join(directory, "pin-failures")
+    count = 0
+    if os.path.exists(path):
+        failures = Failures(path)
+        try:
+            count = failures.get()
+        finally:
+            failures.close()
+    if count >= MAX_FAILURES:
+        print("A lock screen PIN is set, but it is locked after too many wrong tries. Unlock once with your password to use it again.")
+    else:
+        print(f"A lock screen PIN is set ({count} wrong tries since the last unlock).")
+    return 0
+
+
+def main(argv):
+    args = argv[1:]
+    store = None
+    if len(args) >= 2 and args[0] == "--store":
+        store, args = args[1], args[2:]
+    commands = {"verify": verify, "reset": reset, "set": set_pin, "remove": remove_pin, "status": status}
+    if len(args) != 1 or args[0] not in commands:
+        print(__doc__, file=sys.stderr)
+        return 2
+    os.umask(0o077)
+    try:
+        return commands[args[0]](store)
+    except Exception as err:  # PAM must get a plain failure, never a traceback
+        if args[0] in ("verify", "reset"):
+            print(f"pin-auth {args[0]}: {err}", file=sys.stderr)
+            return 1 if args[0] == "verify" else 0
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

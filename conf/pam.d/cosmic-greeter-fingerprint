@@ -1,0 +1,9 @@
+#%PAM-1.0
+# Fedora Mojo: fingerprint unlock for the COSMIC lock screen (ADR 0007).
+# The patched lock screen runs this at the same time as the password prompt
+# (cosmic-greeter-unlock) and retries it while the screen is locked, so a
+# timeout here only re-arms the reader; it never blocks the password.
+# max-tries=1: the lock screen counts misses itself and stops after 5.
+auth       [success=done default=die]  pam_fprintd.so max-tries=1 timeout=30
+auth       required     pam_deny.so
+account    include      password-auth

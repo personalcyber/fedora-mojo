@@ -50,7 +50,8 @@ RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-polici
 # screen + lock screen) with patches/cosmic-greeter/ applied on top: the
 # stock 1.12.0 lock screen keeps the last password in its prompt after an
 # unlock and shows it again (and lets Enter re-submit it) on the next lock,
-# e.g. after suspend — see issue #45 and ADR 0005. Daemon patches are applied
+# e.g. after suspend — see issue #45 and ADR 0005 — and it can't unlock with a
+# fingerprint or a PIN, see issue #44 and ADR 0007. Daemon patches are applied
 # first, then frontend patches; each set is counted separately so the final
 # stage can prove both landed.
 #
@@ -114,7 +115,8 @@ RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-so
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
 # local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md),
 # and the stock cosmic-greeter frontend with our rebuild (lock screen clears
-# the password field on lock, unlock and sleep, see issue #45 / ADR 0005).
+# the password field on lock, unlock and sleep, see issue #45 / ADR 0005, and
+# unlocks with a fingerprint or PIN, see issue #44 / ADR 0007).
 # Both come from the same pinned SRPM, so the version guard below covers both.
 #
 # Guards against a silent downgrade: the builder stage is pinned to
@@ -152,7 +154,7 @@ RUN set -eu; \
     [ "$patch_count" -eq 3 ] || { echo "Expected exactly 3 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     rm -f /tmp/cosmic-greeter-daemon-patch-count.txt; \
     frontend_patch_count="$(cat /tmp/cosmic-greeter-patch-count.txt)"; \
-    [ "$frontend_patch_count" -eq 1 ] || { echo "Expected exactly 1 patch applied to the cosmic-greeter frontend, got $frontend_patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
+    [ "$frontend_patch_count" -eq 2 ] || { echo "Expected exactly 2 patches applied to the cosmic-greeter frontend, got $frontend_patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     rm -f /tmp/cosmic-greeter-patch-count.txt; \
     stock_version="$(cat /tmp/cosmic-greeter-stock-version.txt)"; \
     [ -n "$stock_version" ] || { echo "stock cosmic-greeter version capture was empty"; exit 1; }; \
@@ -175,7 +177,34 @@ RUN set -eu; \
     [ -n "$stock_fe" ] || { echo "stock cosmic-greeter checksum capture was empty"; exit 1; }; \
     [ "$actual_fe" != "$stock_fe" ] || { echo "cosmic-greeter binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     grep -q 'clearing typed password' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no lock-screen password-clearing marker — patches/cosmic-greeter/0001 did not actually land in this binary"; exit 1; }; \
+    grep -q 'cosmic-greeter-fingerprint' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no fingerprint/PIN unlock marker — patches/cosmic-greeter/0002 did not actually land in this binary"; exit 1; }; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256 /tmp/cosmic-greeter-stock.sha256
+
+# Fingerprint and PIN unlock for the lock screen only (issue #44, ADR 0007).
+# The patched lock screen (patches/cosmic-greeter/0002) asks PAM through two
+# services of its own: cosmic-greeter-unlock (password, or the user's PIN via
+# pin-auth) and cosmic-greeter-fingerprint (pam_fprintd), run side by side.
+# The login screen keeps the stock "cosmic-greeter" service and the password,
+# because only the password unlocks the keyring and gets a Kerberos ticket.
+# Nothing here touches system-auth/password-auth or authselect, so sudo, su,
+# sshd and polkit are unchanged, and `ipa-client-install` re-selecting the
+# authselect profile can't undo it. Enrollment data lives in /var/lib/fprint
+# (fprintd) and the user's home (PIN), both kept across bootc upgrades.
+COPY conf/pam.d/cosmic-greeter-unlock conf/pam.d/cosmic-greeter-fingerprint /etc/pam.d/
+COPY scripts/pin-auth /usr/libexec/fedora-mojo/pin-auth
+RUN set -eu; \
+    dnf install -y fprintd fprintd-pam; \
+    dnf clean all; \
+    chmod 0644 /etc/pam.d/cosmic-greeter-unlock /etc/pam.d/cosmic-greeter-fingerprint; \
+    chmod 0755 /usr/libexec/fedora-mojo/pin-auth; \
+    test -f /usr/lib64/security/pam_fprintd.so; \
+    test -f /usr/lib64/security/pam_exec.so; \
+    test -f /etc/pam.d/password-auth; \
+    python3 -I -c 'import hashlib; hashlib.scrypt(b"0", salt=b"0", n=2**14, r=8, p=1, maxmem=64*1024*1024)'; \
+    for f in /etc/pam.d/cosmic-greeter /usr/lib/pam.d/cosmic-greeter /etc/greetd/cosmic-greeter.toml /usr/share/greetd/cosmic-greeter.toml; do \
+      if [ -f "$f" ]; then echo "== $f (stock, for the build log)"; cat "$f"; fi; \
+    done; \
+    echo "authselect: $(authselect current 2>&1 | tr '\n' ' ' || true)"
 
 # Shipped default for the fork's own config (see conf/cosmic-greeter-mojo/
 # for the keys this is admin-editable TOML, not greetd's own
