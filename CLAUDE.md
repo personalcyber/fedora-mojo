@@ -14,7 +14,7 @@ Single-context layout: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/a
 
 ## Login screen (cosmic-greeter fork)
 
-`patches/cosmic-greeter-daemon/*.patch` is applied to Fedora's pinned `cosmic-greeter` source in the `Containerfile` builder stage; see `docs/adr/0004-fork-cosmic-greeter-daemon-for-freeipa-and-exclusion.md`. Settings live in `/etc/cosmic-greeter-mojo.toml` (`conf/cosmic-greeter-mojo/`).
+`patches/cosmic-greeter-daemon/*.patch` and then `patches/cosmic-greeter/*.patch` (frontend: login and lock screen) are applied to Fedora's pinned `cosmic-greeter` source in the `Containerfile` builder stage; see `docs/adr/0004-fork-cosmic-greeter-daemon-for-freeipa-and-exclusion.md` and `docs/adr/0005-patch-cosmic-greeter-locker-to-clear-password.md`. Settings live in `/etc/cosmic-greeter-mojo.toml` (`conf/cosmic-greeter-mojo/`).
 
 - There is no Rust toolchain on the dev machine. To test a patch change, reproduce the builder stage in a throwaway `fedora:45` podman container (download the pinned SRPM, apply the patches with `--fuzz=0`, `cargo test --release --offline -p cosmic-greeter-daemon`), then regenerate the patch from the edited tree.
 - zbus runs D-Bus method handlers outside any tokio runtime. Don't call `tokio::time::*` (or anything needing a reactor) directly from `get_user_data`; it panics and the greeter exits. Run it on its own thread with a private runtime, and test it from a non-tokio executor (`#[tokio::test]` hides this bug).
