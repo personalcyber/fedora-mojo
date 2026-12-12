@@ -225,9 +225,12 @@ hibernate-setup *args:
     echo "Optional: close-lid suspend-then-hibernate via a logind drop-in"
     echo "  (HandleLidSwitch=suspend-then-hibernate)."
 
-# upower is the only thing that writes the battery charge thresholds: this
-# recipe sets the limit through upower's hwdb override and turns upower's
-# charge limit on, and upower re-applies it at every boot (docs/adr/0006).
+# upower owns the battery charge limit: this recipe sets it through upower's
+# hwdb override and turns upower's charge limit on (docs/adr/0006). upower
+# 1.91 keeps whatever the kernel already holds instead of the hwdb value and
+# never re-applies after resume, so /usr/libexec/fedora-mojo/charge-limit
+# writes the same values first, again before upower starts at boot, and after
+# every resume, while upower's limit is on (issue #51, docs/adr/0009).
 # Needs firmware/kernel support (ThinkPad, ASUS, Dell, Framework, ...).
 #   ujust battery-limit              show the current state
 #   ujust battery-limit 80 [75]      stop at 80%, resume charging below 75%
@@ -240,6 +243,7 @@ battery-limit *args:
     set -- {{args}}
     HWDB=/etc/udev/hwdb.d/61-fedora-mojo-charge-limit.hwdb
     UP=org.freedesktop.UPower
+    HELPER=/usr/libexec/fedora-mojo/charge-limit
     batteries() { upower -e | grep '/battery_' || true; }
     # upower reports a threshold it leaves to the firmware as G_MAXUINT.
     prop() { busctl get-property "$UP" "$1" "$UP.Device" "$2" | awk '{print ($2 == 4294967295 ? "firmware" : $2)}'; }
@@ -253,6 +257,9 @@ battery-limit *args:
                 "end=$(prop "$dev" ChargeEndThreshold)%"
         done
         [ "$found" = 1 ] || echo "No battery found."
+        # What the kernel actually holds, with a warning when it differs
+        # from the limit set here (firmware rejected or reset it).
+        "$HELPER" status
         if [ -f "$HWDB" ]; then echo "Limit set by ujust in $HWDB"; fi
     }
     reload_upower() {
@@ -309,9 +316,12 @@ battery-limit *args:
     fi
     mkdir -p "$(dirname "$HWDB")"
     printf '# Written by `ujust battery-limit`; remove with `ujust battery-limit --undo`.\nbattery:*:*:dmi:*\n  CHARGE_LIMIT=%s,%s\n' "$start" "$end" > "$HWDB"
+    # upower takes the kernel's current thresholds over CHARGE_LIMIT when it
+    # starts, so put ours in the kernel before restarting it.
+    "$HELPER" apply --force || true
     reload_upower
     set_enabled true
-    echo "Battery charge limit set to ${end}%; upower re-applies it at every boot."
+    echo "Battery charge limit set to ${end}%; it is applied again at every boot and resume."
     show
 
 # Roll back to the previous image (applies on next reboot)

@@ -1,0 +1,17 @@
+[Unit]
+Description=Write the ujust battery-limit charge thresholds before upower reads them
+Documentation=https://github.com/personalcyber/fedora-mojo/blob/master/docs/adr/0009-reapply-charge-limit-before-upower-and-after-resume.md
+# Only on machines where `ujust battery-limit` set a limit.
+ConditionPathExists=/etc/udev/hwdb.d/61-fedora-mojo-charge-limit.hwdb
+# upower 1.91 prefers live sysfs thresholds to its hwdb CHARGE_LIMIT when it
+# starts, so the kernel must already hold our values by then (ADR 0009).
+After=systemd-udev-trigger.service systemd-modules-load.service
+Before=upower.service
+
+[Service]
+Type=oneshot
+# Skips itself unless upower's charge limit is turned on.
+ExecStart=/usr/libexec/fedora-mojo/charge-limit apply
+
+[Install]
+WantedBy=upower.service

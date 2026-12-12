@@ -319,6 +319,20 @@ check "upower supports charge limits (version and battery hwdb), used by ujust b
 
 check_recipe_syntax "battery-limit"
 
+# upower 1.91 keeps the kernel's thresholds over CHARGE_LIMIT and never
+# re-applies after resume, so a helper writes the ujust values before upower
+# starts and after every resume (issue #51, ADR 0009).
+check "charge-limit helper installed, runs before upower and after resume" \
+  "test -x /usr/libexec/fedora-mojo/charge-limit && bash -n /usr/libexec/fedora-mojo/charge-limit && \
+   test -x /usr/lib/systemd/system-sleep/fedora-mojo-charge-limit && \
+   systemctl is-enabled fedora-mojo-charge-limit.service && \
+   systemctl cat fedora-mojo-charge-limit.service | grep -qx 'Before=upower.service' && \
+   test -L /etc/systemd/system/upower.service.wants/fedora-mojo-charge-limit.service && \
+   systemd-analyze verify /usr/lib/systemd/system/fedora-mojo-charge-limit.service"
+
+check "charge-limit helper is a no-op when no limit is set" \
+  "/usr/libexec/fedora-mojo/charge-limit apply && /usr/libexec/fedora-mojo/charge-limit status"
+
 # Fingerprint and PIN unlock for the lock screen (issue #44, ADR 0007).
 check "fprintd and its PAM module present" \
   "rpm -q fprintd fprintd-pam && test -f /usr/lib64/security/pam_fprintd.so"

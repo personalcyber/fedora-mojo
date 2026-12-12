@@ -1,0 +1,9 @@
+#!/bin/sh
+# systemd-sleep hook: some firmware resets the battery charge thresholds on
+# resume or after hibernate, and upower only applies them when it starts, so
+# write the `ujust battery-limit` values again after every resume (issue #51,
+# ADR 0009). The helper does nothing unless a limit is set and upower's charge
+# limit is turned on. Runs once after suspend, hibernate and
+# suspend-then-hibernate.
+[ "$1" = post ] || exit 0
+exec /usr/libexec/fedora-mojo/charge-limit apply

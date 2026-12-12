@@ -242,11 +242,17 @@ RUN systemctl enable tailscaled
 #   masked: it would rewrite USB/PCIe/SATA power settings behind tuned's back
 #   (and USB autosuspend can break input devices).
 # - upower (base image) owns battery charge thresholds, set per machine with
-#   `ujust battery-limit`.
+#   `ujust battery-limit`. upower 1.91 prefers whatever the kernel already
+#   holds to its hwdb CHARGE_LIMIT and never re-applies after resume, so a
+#   helper writes the same ujust values before upower starts and after every
+#   resume, only while upower's limit is turned on (issue #51, ADR 0009).
 # Bluetooth is installed but off by default; enable on demand with
 # `systemctl enable --now bluetooth`. CPU clock caps are NOT set here: see
 # the BIOS note in README.md.
 COPY conf/systemd/system/thermald.service.d/10-fedora-mojo-intel-only.conf /usr/lib/systemd/system/thermald.service.d/10-fedora-mojo-intel-only.conf
+COPY scripts/charge-limit /usr/libexec/fedora-mojo/charge-limit
+COPY conf/systemd/system/fedora-mojo-charge-limit.service /usr/lib/systemd/system/fedora-mojo-charge-limit.service
+COPY conf/systemd/system-sleep/fedora-mojo-charge-limit /usr/lib/systemd/system-sleep/fedora-mojo-charge-limit
 RUN set -eu; \
     dnf install -y powertop thermald; \
     dnf clean all; \
@@ -256,7 +262,9 @@ RUN set -eu; \
     done; \
     systemctl disable bluetooth.service; \
     systemctl enable thermald.service; \
-    systemctl mask powertop.service
+    systemctl mask powertop.service; \
+    chmod 0755 /usr/libexec/fedora-mojo/charge-limit /usr/lib/systemd/system-sleep/fedora-mojo-charge-limit; \
+    systemctl enable fedora-mojo-charge-limit.service
 
 # Chromebook-specific ALSA UCM profiles not yet upstreamed into alsa-ucm-conf,
 # pinned to an exact commit (tag 0.8's SHA — a git tag ref is not immutable,
