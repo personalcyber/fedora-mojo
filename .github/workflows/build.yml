@@ -23,6 +23,9 @@ jobs:
       - name: Test lock screen PIN helper
         run: ./scripts/test-pin-auth.sh
 
+      - name: Test battery charge limit helper
+        run: ./scripts/test-charge-limit.sh
+
       - name: Build image
         run: podman build -t fedora-mojo:ci -f Containerfile .
 

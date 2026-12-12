@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# /usr/libexec/fedora-mojo/charge-limit: keep the battery charge limit set by
+# `ujust battery-limit` in the kernel, for upower (issue #51, ADR 0009).
+#
+#   charge-limit apply [--force]   write the ujust limit to every battery
+#   charge-limit status            show what the kernel has, warn on mismatch
+#
+# upower stays the owner of the limit (ADR 0006): this only writes the values
+# from the ujust hwdb file, and only while upower's charge limit is turned on
+# (its state file holds "1"), so turning the limit off in Settings or with
+# `ujust battery-limit --undo` is respected. It exists because upower 1.91.x
+# reads live sysfs thresholds in preference to CHARGE_LIMIT when it starts,
+# and never re-applies them after resume, so a firmware or stale value wins.
+#
+# Run by fedora-mojo-charge-limit.service (before upower starts), by the
+# systemd-sleep hook after every resume, and by `ujust battery-limit`
+# (with --force, before it turns the limit on in upower).
+set -uo pipefail
+
+HWDB="${FEDORA_MOJO_CHARGE_HWDB:-/etc/udev/hwdb.d/61-fedora-mojo-charge-limit.hwdb}"
+STATE="${FEDORA_MOJO_UPOWER_STATE:-/var/lib/upower/charging-threshold-status}"
+SYS="${FEDORA_MOJO_POWER_SUPPLY:-/sys/class/power_supply}"
+
+# Sets START and END from the hwdb file ("_" means leave it to the firmware).
+read_limit() {
+    local limit
+    [ -f "$HWDB" ] || return 1
+    limit="$(sed -n 's/^[[:space:]]*CHARGE_LIMIT=//p' "$HWDB" | tail -n 1)"
+    START="${limit%%,*}"
+    END="${limit#*,}"
+    [[ "$limit" == *,* && "$START" =~ ^([0-9]+|_)$ && "$END" =~ ^([0-9]+|_)$ ]] || {
+        echo "charge-limit: cannot parse CHARGE_LIMIT='$limit' in $HWDB" >&2
+        return 2
+    }
+}
+
+# upower keeps the state file mode 0640, so a normal user (`ujust
+# battery-limit` with no arguments) asks upower over D-Bus instead. Root never
+# does: at boot that would D-Bus-activate upower while we run Before= it.
+upower_enabled() {
+    if [ -r "$STATE" ] || [ ! -e "$STATE" ] || [ "$(id -u)" = 0 ]; then
+        [ "$(cat "$STATE" 2>/dev/null)" = 1 ]
+        return
+    fi
+    local dev
+    for dev in $(upower -e 2>/dev/null | grep '/battery_'); do
+        busctl get-property org.freedesktop.UPower "$dev" org.freedesktop.UPower.Device \
+            ChargeThresholdEnabled 2>/dev/null | grep -q true && return 0
+    done
+    return 1
+}
+
+# Batteries whose driver exposes numeric charge thresholds.
+batteries() {
+    local d
+    for d in "$SYS"/*/; do
+        d="${d%/}"
+        [ "$(cat "$d/type" 2>/dev/null)" = Battery ] || continue
+        [ -e "$d/charge_control_end_threshold" ] || [ -e "$d/charge_control_start_threshold" ] || continue
+        echo "$d"
+    done
+}
+
+value() { cat "$1/charge_control_$2_threshold" 2>/dev/null || echo "?"; }
+
+# write <battery> <start|end> <value>: write only if it differs.
+write() {
+    local f="$1/charge_control_$2_threshold"
+    [ "$3" = _ ] && return 0
+    [ -e "$f" ] || return 0
+    [ "$(cat "$f" 2>/dev/null)" = "$3" ] && return 0
+    printf '%s' "$3" 2>/dev/null > "$f" || echo "charge-limit: ${1##*/}: the driver refused $2=$3%" >&2
+}
+
+# check <battery>: 0 if the kernel holds the requested values.
+check() {
+    local ok=0 key want have
+    for key in start end; do
+        if [ "$key" = start ]; then want="$START"; else want="$END"; fi
+        [ "$want" = _ ] && continue
+        [ -e "$1/charge_control_${key}_threshold" ] || continue
+        have="$(value "$1" "$key")"
+        if [ "$have" != "$want" ]; then
+            echo "Warning: ${1##*/} reports $key=$have%, not the $want% set by ujust battery-limit." \
+                "The firmware may not accept that value, or another tool changed it." >&2
+            ok=1
+        fi
+    done
+    return "$ok"
+}
+
+apply() {
+    local force=0 bat cur_end rc=0
+    [ "${1:-}" = --force ] && force=1
+    read_limit || return $(( $? == 1 ? 0 : 1 ))
+    if [ "$force" = 0 ] && ! upower_enabled; then
+        echo "charge-limit: upower's charge limit is turned off; leaving the thresholds alone."
+        return 0
+    fi
+    for bat in $(batteries); do
+        # Drivers reject start >= end, so raise the end first when the new
+        # start is at or above the current end; otherwise lower the start first.
+        cur_end="$(value "$bat" end)"
+        if [ "$START" != _ ] && [[ "$cur_end" =~ ^[0-9]+$ ]] && [ "$START" -ge "$cur_end" ]; then
+            write "$bat" end "$END"; write "$bat" start "$START"
+        else
+            write "$bat" start "$START"; write "$bat" end "$END"
+        fi
+        if check "$bat"; then
+            echo "charge-limit: ${bat##*/}: start=$(value "$bat" start)% end=$(value "$bat" end)%"
+        else
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
+status() {
+    local bat found=0 limit=0
+    read_limit && limit=1
+    for bat in $(batteries); do
+        found=1
+        echo "${bat##*/} (kernel): start=$(value "$bat" start)% end=$(value "$bat" end)%"
+        if [ "$limit" = 1 ] && upower_enabled; then check "$bat"; fi
+    done
+    if [ "$limit" = 1 ]; then
+        if [ "$found" = 0 ]; then
+            echo "Warning: no battery exposes charge_control_*_threshold, so the limit in $HWDB has no effect." >&2
+        elif ! upower_enabled; then
+            local again="ujust battery-limit $END"
+            [ "$START" = _ ] || again="$again $START"
+            echo "Note: the limit in $HWDB is turned off in upower (Settings or --undo);" \
+                "run '$again' to turn it back on." >&2
+        fi
+    fi
+    return 0
+}
+
+case "${1:-}" in
+    apply) shift; apply "$@" ;;
+    status) status ;;
+    *) echo "Usage: $0 apply [--force] | status" >&2; exit 64 ;;
+esac
