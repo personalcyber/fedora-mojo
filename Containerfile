@@ -466,8 +466,14 @@ RUN chmod 0755 /usr/libexec/fedora-mojo/update-all; \
 # Hibernation: allow it in systemd-sleep (so COSMIC's power menu and
 # `systemctl hibernate` offer it). The swap file and resume= kernel
 # arguments are per-machine and are set up on request by
-# `ujust hibernate-setup`, not baked in here.
+# `ujust hibernate-setup`, not baked in here. That recipe also installs the
+# SELinux module below so /var/swap is labeled swapfile_t rather than var_t;
+# logind can't read a var_t swap file, so CanHibernate fails and
+# suspend-then-hibernate never hibernates (issue #53). It is installed per
+# machine with `semodule -i` instead of at build time because the module store
+# lives in /var/lib/selinux, which ostree doesn't update on existing installs.
 COPY conf/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf /usr/lib/systemd/sleep.conf.d/10-fedora-mojo-hibernate.conf
+COPY conf/selinux/fedora-mojo-swapfile.cil /usr/share/fedora-mojo/selinux/fedora-mojo-swapfile.cil
 
 # Lid close: suspend, then hibernate after HibernateDelaySec. Same caveat as
 # above: the hibernate step needs `ujust hibernate-setup` on the machine.

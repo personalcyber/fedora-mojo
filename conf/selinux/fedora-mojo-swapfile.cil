@@ -1,0 +1,7 @@
+; Label the hibernation swap file that `ujust hibernate-setup` creates as
+; swapfile_t. Without this rule /var/swap falls under the policy's generic
+; /var(/.*)? rule and gets var_t, which systemd-logind may not read, so
+; CanHibernate fails with "Permission denied" and suspend-then-hibernate never
+; hibernates (issue #53). `ujust hibernate-setup` installs this module with
+; `semodule -i` and runs restorecon on /var/swap afterwards.
+(filecon "/var/swap(/.*)?" any (system_u object_r swapfile_t ((s0) (s0))))

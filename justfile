@@ -167,12 +167,19 @@ tailscale-down:
 # file big enough to hold RAM, registers it, and sets the resume= kernel
 # arguments (applied on next reboot). Per-machine because it depends on
 # this disk's filesystem and size. Refuses if Secure Boot is enforcing
-# kernel lockdown, which blocks hibernation. Use `--undo` to revert.
+# kernel lockdown, which blocks hibernation. Safe to re-run: it also
+# repairs the swap file's SELinux label (issue #53). Check the result after
+# rebooting with `ujust hibernate-check`. Use `--undo` to revert.
 hibernate-setup *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{args}}
     SWAPFILE=/var/swap/hibernate.swap
+    SWAPDIR="$(dirname "$SWAPFILE")"
+    # Policy module labeling /var/swap(/.*)? as swapfile_t. Without it the
+    # file is var_t, logind can't read it, and CanHibernate fails (#53).
+    SEMODULE_NAME=fedora-mojo-swapfile
+    SEMODULE_CIL=/usr/share/fedora-mojo/selinux/$SEMODULE_NAME.cil
     clear_resume_kargs() {
         local k
         for k in $(rpm-ostree kargs | tr ' ' '\n' | grep -E '^resume(_offset)?=' || true); do
@@ -186,6 +193,8 @@ hibernate-setup *args:
         swapoff "$SWAPFILE" 2>/dev/null || true
         sed -i "\#^$SWAPFILE #d" /etc/fstab
         rm -f "$SWAPFILE"
+        rmdir "$SWAPDIR" 2>/dev/null || true
+        semodule -l | grep -qx "$SEMODULE_NAME" && semodule -r "$SEMODULE_NAME"
         clear_resume_kargs
         echo "Hibernation setup removed. Reboot to finish."
         exit 0
@@ -198,8 +207,12 @@ hibernate-setup *args:
     ram_mib=$(awk '/MemTotal/{printf "%d", ($2/1024)+1}' /proc/meminfo)
     # RAM plus a little headroom for compression variance.
     size_mib=$(( ram_mib + ram_mib / 8 ))
-    mkdir -p "$(dirname "$SWAPFILE")"
-    fstype="$(findmnt -no FSTYPE -T "$(dirname "$SWAPFILE")")"
+    if ! semodule -l | grep -qx "$SEMODULE_NAME"; then
+        echo "==> Installing SELinux file context for $SWAPDIR (swapfile_t)..."
+        semodule -i "$SEMODULE_CIL"
+    fi
+    mkdir -p "$SWAPDIR"
+    fstype="$(findmnt -no FSTYPE -T "$SWAPDIR")"
     if [ ! -f "$SWAPFILE" ]; then
         echo "==> Creating ${size_mib} MiB swap file at $SWAPFILE ($fstype)..."
         if [ "$fstype" = btrfs ]; then
@@ -209,6 +222,15 @@ hibernate-setup *args:
             chmod 600 "$SWAPFILE"
             mkswap "$SWAPFILE" > /dev/null
         fi
+    fi
+    # Files created here inherit /var's var_t, so apply the policy label to
+    # the directory and file every run (also repairs older setups).
+    restorecon -R "$SWAPDIR"
+    label="$(stat -c %C "$SWAPFILE" | cut -d: -f3)"
+    if [ "$label" != swapfile_t ]; then
+        echo "$SWAPFILE is labeled $label, not swapfile_t, even after restorecon." >&2
+        echo "systemd-logind won't be able to use it for hibernation." >&2
+        exit 1
     fi
     grep -q "^$SWAPFILE " /etc/fstab || echo "$SWAPFILE none swap defaults,pri=0 0 0" >> /etc/fstab
     swapon --show=NAME --noheadings | grep -qx "$SWAPFILE" || swapon "$SWAPFILE"
@@ -221,9 +243,57 @@ hibernate-setup *args:
     echo "==> Setting resume=UUID=$uuid resume_offset=$offset (applies on next boot)..."
     clear_resume_kargs
     rpm-ostree kargs --append="resume=UUID=$uuid" --append="resume_offset=$offset"
-    echo "Done. Reboot, then test with: systemctl hibernate"
-    echo "Optional: close-lid suspend-then-hibernate via a logind drop-in"
-    echo "  (HandleLidSwitch=suspend-then-hibernate)."
+    echo "Done. Reboot, run 'ujust hibernate-check', then test with: systemctl hibernate"
+
+# Check that hibernation and lid-close suspend-then-hibernate will actually
+# work: swap file present, active and labeled swapfile_t, resume= kernel
+# arguments set, and logind answering "yes" to CanHibernate and
+# CanSuspendThenHibernate (issue #53).
+#
+# Check that hibernation works; exits non-zero on any failure
+hibernate-check:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    SWAPFILE=/var/swap/hibernate.swap
+    failed=0
+    pass() { echo "  ok    $*"; }
+    fail() { echo "  FAIL  $*"; failed=1; }
+    echo "==> Hibernation health check"
+    if [ ! -f "$SWAPFILE" ]; then
+        fail "$SWAPFILE does not exist"
+    else
+        pass "$SWAPFILE exists"
+        label="$(stat -c %C "$SWAPFILE" 2>/dev/null | cut -d: -f3)"
+        if [ "$label" = swapfile_t ]; then
+            pass "SELinux label is swapfile_t"
+        else
+            fail "SELinux label is ${label:-unknown}, not swapfile_t (logind can't read it)"
+        fi
+        if swapon --show=NAME --noheadings | grep -qx "$SWAPFILE"; then
+            pass "swap file is active"
+        else
+            fail "swap file is not active (swapon)"
+        fi
+    fi
+    if grep -qw 'resume=[^ ]*' /proc/cmdline && grep -qw 'resume_offset=[0-9]*' /proc/cmdline; then
+        pass "resume= and resume_offset= are on the kernel command line"
+    else
+        fail "resume=/resume_offset= missing from the kernel command line (reboot after setup?)"
+    fi
+    for method in CanHibernate CanSuspendThenHibernate; do
+        answer="$(busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+            org.freedesktop.login1.Manager "$method" 2>&1)"
+        if [ "$answer" = 's "yes"' ]; then
+            pass "logind $method: yes"
+        else
+            fail "logind $method: $answer"
+        fi
+    done
+    if [ "$failed" -ne 0 ]; then
+        echo "Hibernation is NOT working. Run 'ujust hibernate-setup' (safe to re-run), reboot, and check again." >&2
+        exit 1
+    fi
+    echo "Hibernation looks ready."
 
 # upower owns the battery charge limit: this recipe sets it through upower's
 # hwdb override and turns upower's charge limit on (docs/adr/0006). upower

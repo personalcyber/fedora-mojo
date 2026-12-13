@@ -165,11 +165,20 @@ kernel arguments specific to each disk, it is enabled per machine:
 
 ```sh
 ujust hibernate-setup          # create swap file, set resume= kargs; reboot after
+ujust hibernate-check          # after the reboot: fails loudly if hibernation won't work
 ujust hibernate-setup --undo   # remove it again
 ```
 
 It refuses on machines where Secure Boot enforces kernel lockdown, which
 blocks hibernation.
+
+The swap file must carry the SELinux label `swapfile_t`. With the generic
+`var_t` label systemd-logind can't read it, so `CanHibernate` fails with
+"Permission denied" and closing the lid suspends but never hibernates
+(issue #53). `ujust hibernate-setup` installs a file-context rule for
+`/var/swap` and relabels it with `restorecon`; if you create or resize a
+swap file there by hand, run `sudo restorecon -Rv /var/swap` afterwards.
+Re-running `ujust hibernate-setup` repairs the label on older setups.
 
 ### CPU speed and BIOS power mode
 
