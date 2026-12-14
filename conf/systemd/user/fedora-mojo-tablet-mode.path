@@ -1,0 +1,14 @@
+[Unit]
+Description=Start the tablet-mode session helper on 2-in-1 convertibles
+Documentation=https://github.com/personalcyber/fedora-mojo/blob/master/docs/adr/0010-tablet-mode-on-2-in-1-convertibles.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Path]
+# Only exists while the system helper is following a tablet-mode switch,
+# so nothing runs on laptops that can't fold.
+PathExists=/run/fedora-mojo-tablet-mode/state
+Unit=fedora-mojo-tablet-mode.service
+
+[Install]
+WantedBy=graphical-session.target

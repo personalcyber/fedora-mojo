@@ -1,0 +1,676 @@
+#!/usr/bin/python3 -I
+"""Tablet mode for 2-in-1 convertibles (issue #55, ADR 0010).
+
+    tablet-mode daemon    system service (root): follow the tablet-mode
+                          switch and publish it in /run
+    tablet-mode session   user service: while in tablet mode, pop the
+                          on-screen keyboard up on text fields and rotate
+                          the built-in screen with the accelerometer
+    tablet-mode status    show what this machine has and what is happening
+
+What does what:
+
+- libinput (inside cosmic-comp) already turns off the built-in keyboard,
+  touchpad and pointing stick while a SW_TABLET_MODE switch is on, and
+  leaves USB and Bluetooth ones alone. Nothing here touches input devices.
+- `daemon` reads the kernel's SW_TABLET_MODE switch (intel-vbtn,
+  intel-hid, chromeos_tbmc, cros_ec_keyb, ...). On a Chromebook whose EC
+  reports a lid angle but no switch, it makes the switch itself: a uinput
+  device named UINPUT_NAME, driven by the cros-ec-lid-angle sensor, which
+  libinput then treats like a real one. It writes "1" or "0" to STATE_FILE.
+  With no switch and no lid angle sensor (a normal laptop) it exits at once.
+- `session` watches STATE_FILE. In tablet mode it turns on cosmic-osk's
+  "show on text input" setting (unless the user already had it on) and
+  starts following iio-sensor-proxy's accelerometer with cosmic-randr.
+  Back in laptop mode it puts both back and hides the keyboard.
+
+/etc/fedora-mojo/tablet-mode.conf (written by `ujust tablet-mode`):
+    TABLET_MODE=off   daemon does nothing (`ujust tablet-mode off` also
+                      tells libinput to stop turning the keyboard off)
+    OSK=off           don't pop the on-screen keyboard up automatically
+    ROTATE=off        don't rotate the screen
+
+FEDORA_MOJO_TABLET_* environment variables move the paths (tests only).
+"""
+
+import errno
+import fcntl
+import os
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+_env = os.environ.get
+SYS_INPUT = _env("FEDORA_MOJO_TABLET_SYS_INPUT", "/sys/class/input")
+DEV_INPUT = _env("FEDORA_MOJO_TABLET_DEV_INPUT", "/dev/input")
+SYS_IIO = _env("FEDORA_MOJO_TABLET_SYS_IIO", "/sys/bus/iio/devices")
+UINPUT = _env("FEDORA_MOJO_TABLET_UINPUT", "/dev/uinput")
+CONF = _env("FEDORA_MOJO_TABLET_CONF", "/etc/fedora-mojo/tablet-mode.conf")
+STATE_DIR = _env("FEDORA_MOJO_TABLET_STATE_DIR", "/run/fedora-mojo-tablet-mode")
+STATE_FILE = os.path.join(STATE_DIR, "state")
+QUIRKS = _env("FEDORA_MOJO_TABLET_QUIRKS", "/etc/libinput/local-overrides.quirks")
+
+UINPUT_NAME = "Fedora Mojo tablet mode switch"
+LID_ANGLE_SENSOR = "cros-ec-lid-angle"
+# Hysteresis, in degrees of hinge opening (0 = closed, 360 = folded flat
+# back). Between the two the mode doesn't change, so a screen held around
+# 180 degrees doesn't flap. The EC reports 500 when it can't tell (hinge
+# axis pointing at the floor); out-of-range readings keep the last mode.
+TABLET_ON_ANGLE = 200
+TABLET_OFF_ANGLE = 160
+ANGLE_POLL_SECONDS = 0.5
+RESCAN_SECONDS = 10
+
+EV_SYN = 0x00
+EV_SW = 0x05
+SW_TABLET_MODE = 0x01
+BUS_VIRTUAL = 0x06
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+UI_DEV_SETUP = 0x405C5503   # _IOW('U', 3, struct uinput_setup), 92 bytes
+UI_SET_EVBIT = 0x40045564   # _IOW('U', 100, int)
+UI_SET_SWBIT = 0x4004556D   # _IOW('U', 109, int)
+INPUT_EVENT = "llHHi"       # struct input_event: timeval, type, code, value
+
+
+def EVIOCGSW(length):
+    return (2 << 30) | (length << 16) | (ord("E") << 8) | 0x1B
+
+
+def log(message):
+    print(message, flush=True)
+
+
+# ---------------------------------------------------------------- config
+
+def load_conf(path=None):
+    conf = {"TABLET_MODE": "on", "OSK": "on", "ROTATE": "on"}
+    try:
+        with open(path or CONF, encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if "=" not in line:
+                    continue
+                key, value = (part.strip() for part in line.split("=", 1))
+                if key in conf:
+                    conf[key] = value.strip("\"'").lower()
+    except FileNotFoundError:
+        pass
+    return {key: value not in ("off", "no", "false", "0") for key, value in conf.items()}
+
+
+def read_state():
+    """True (tablet), False (laptop) or None (no daemon running)."""
+    try:
+        with open(STATE_FILE, encoding="ascii") as f:
+            return f.read().strip() == "1"
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def write_atomic(path, text):
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def write_state(tablet):
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    write_atomic(STATE_FILE, "1\n" if tablet else "0\n")
+
+
+def clear_state():
+    try:
+        os.unlink(STATE_FILE)
+    except FileNotFoundError:
+        pass
+
+
+# ------------------------------------------------------- switch detection
+
+def has_tablet_mode_bit(capabilities):
+    """capabilities/sw is a bitmap in hex words, most significant first;
+    SW_TABLET_MODE is bit 1 of the last word whatever the word size."""
+    words = capabilities.split()
+    try:
+        return bool(words) and bool(int(words[-1], 16) & (1 << SW_TABLET_MODE))
+    except ValueError:
+        return False
+
+
+def _read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def find_switches(include_ours=False):
+    """[(name, /dev/input/eventN)] for every SW_TABLET_MODE input device."""
+    found = []
+    try:
+        entries = sorted(os.listdir(SYS_INPUT))
+    except FileNotFoundError:
+        return found
+    for entry in entries:
+        if not re.fullmatch(r"input\d+", entry):
+            continue
+        base = os.path.join(SYS_INPUT, entry)
+        if not has_tablet_mode_bit(_read(os.path.join(base, "capabilities/sw"))):
+            continue
+        name = _read(os.path.join(base, "name"))
+        if name == UINPUT_NAME and not include_ours:
+            continue
+        try:
+            events = [e for e in os.listdir(base) if re.fullmatch(r"event\d+", e)]
+        except OSError:
+            events = []
+        for event in events:
+            found.append((name, os.path.join(DEV_INPUT, event)))
+    return found
+
+
+def find_lid_angle():
+    """sysfs path of the cros-ec-lid-angle reading, or None."""
+    try:
+        entries = sorted(os.listdir(SYS_IIO))
+    except FileNotFoundError:
+        return None
+    for entry in entries:
+        base = os.path.join(SYS_IIO, entry)
+        if _read(os.path.join(base, "name")) == LID_ANGLE_SENSOR:
+            path = os.path.join(base, "in_angl_raw")
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def read_angle(path):
+    try:
+        return int(_read(path, "x"))
+    except ValueError:
+        return None
+
+
+def next_tablet_state(current, angle):
+    if angle is None or angle < 0 or angle > 360:
+        return current
+    if angle >= TABLET_ON_ANGLE:
+        return True
+    if angle <= TABLET_OFF_ANGLE:
+        return False
+    return current
+
+
+def switch_is_on(fd):
+    buf = bytearray(8)
+    fcntl.ioctl(fd, EVIOCGSW(len(buf)), buf, True)
+    return bool(buf[0] & (1 << SW_TABLET_MODE))
+
+
+# ------------------------------------------------------------ uinput switch
+
+class UinputSwitch:
+    """A SW_TABLET_MODE switch libinput pairs with the internal keyboard and
+    touchpad, for Chromebooks whose EC reports a lid angle but no switch."""
+
+    def __init__(self):
+        self.fd = os.open(UINPUT, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SW)
+            fcntl.ioctl(self.fd, UI_SET_SWBIT, SW_TABLET_MODE)
+            setup = struct.pack("HHHH80sI", BUS_VIRTUAL, 0, 0, 1, UINPUT_NAME.encode(), 0)
+            fcntl.ioctl(self.fd, UI_DEV_SETUP, setup)
+            fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        except OSError:
+            os.close(self.fd)
+            raise
+
+    def set(self, tablet):
+        os.write(self.fd, struct.pack(INPUT_EVENT, 0, 0, EV_SW, SW_TABLET_MODE, int(tablet))
+                 + struct.pack(INPUT_EVENT, 0, 0, EV_SYN, 0, 0))
+
+    def close(self):
+        try:
+            fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+        except OSError:
+            pass
+        os.close(self.fd)
+
+
+# ----------------------------------------------------------------- daemon
+
+def daemon():
+    if not load_conf()["TABLET_MODE"]:
+        clear_state()
+        log(f"tablet mode is turned off in {CONF}; nothing to do")
+        return 0
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    uinput = None
+    last = None
+    mode = None
+    try:
+        while True:
+            switches = find_switches()
+            fds = []
+            if switches:
+                if uinput:
+                    log("a kernel tablet-mode switch appeared; removing the lid-angle switch")
+                    uinput.close()
+                    uinput = None
+                if mode != "switch":
+                    log("following " + ", ".join(f"{n} ({p})" for n, p in switches))
+                    mode = "switch"
+                tablet = False
+                for _, path in switches:
+                    try:
+                        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                    except OSError as err:
+                        log(f"cannot open {path}: {err}")
+                        continue
+                    fds.append(fd)
+                    try:
+                        tablet = switch_is_on(fd) or tablet
+                    except OSError as err:
+                        log(f"cannot read {path}: {err}")
+            else:
+                angle_path = find_lid_angle()
+                if not angle_path:
+                    log("no tablet-mode switch or lid angle sensor: not a convertible, exiting")
+                    clear_state()
+                    return 0
+                if uinput is None:
+                    uinput = UinputSwitch()
+                    log(f"no tablet-mode switch; making one from {angle_path}")
+                    mode = "angle"
+                tablet = next_tablet_state(bool(last), read_angle(angle_path))
+                if tablet != last:
+                    uinput.set(tablet)
+
+            if tablet != last:
+                write_state(tablet)
+                log("tablet mode" if tablet else "laptop mode")
+                last = tablet
+
+            if fds:
+                ready, _, _ = select.select(fds, [], [], RESCAN_SECONDS)
+                for fd in ready:
+                    try:
+                        while os.read(fd, 4096):
+                            pass
+                    except OSError as err:
+                        if err.errno not in (errno.EAGAIN, errno.ENODEV):
+                            raise
+                for fd in fds:
+                    os.close(fd)
+            else:
+                time.sleep(ANGLE_POLL_SECONDS)
+    finally:
+        if uinput:
+            uinput.close()
+        clear_state()
+
+
+# ------------------------------------------------------- on-screen keyboard
+
+def state_home():
+    return _env("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local/state")
+
+
+def osk_dir():
+    # cosmic-osk keeps its settings as cosmic-config *state*, one RON value
+    # per file (cosmic-osk-config, Config::ID / VERSION).
+    return os.path.join(state_home(), "cosmic/com.system76.CosmicOSK/v1")
+
+
+def marker_dir():
+    return os.path.join(state_home(), "fedora-mojo")
+
+
+def osk_get(key):
+    return _read(os.path.join(osk_dir(), key)) == "true"
+
+
+def osk_set(key, value):
+    os.makedirs(osk_dir(), exist_ok=True)
+    write_atomic(os.path.join(osk_dir(), key), "true" if value else "false")
+
+
+OSK_MARKER = "tablet-mode-osk"
+
+
+def osk_enter():
+    """Show the keyboard whenever a text field is focused, remembering that
+    we (not the user) turned that on."""
+    if osk_get("ime_activation"):
+        return
+    osk_set("ime_activation", True)
+    os.makedirs(marker_dir(), exist_ok=True)
+    write_atomic(os.path.join(marker_dir(), OSK_MARKER), "ime_activation\n")
+    log("on-screen keyboard: show on text input")
+
+
+def osk_leave(hide=True):
+    marker = os.path.join(marker_dir(), OSK_MARKER)
+    if os.path.exists(marker):
+        osk_set("ime_activation", False)
+        os.unlink(marker)
+        log("on-screen keyboard: back to the user's setting")
+    if hide and osk_get("always_shown"):
+        osk_set("always_shown", False)
+
+
+# --------------------------------------------------------------- rotation
+
+ORIENTATION_DEGREES = {"normal": 0, "left-up": 90, "bottom-up": 180, "right-up": 270}
+TRANSFORM_DEGREES = {"normal": 0, "rotate90": 90, "rotate180": 180, "rotate270": 270}
+DEGREES_TRANSFORM = {v: k for k, v in TRANSFORM_DEGREES.items()}
+INTERNAL_OUTPUT = re.compile(r"(eDP|LVDS|DSI)-")
+ROTATION_MARKER = "tablet-mode-rotation"
+RANDR = _env("FEDORA_MOJO_TABLET_RANDR", "cosmic-randr")
+MONITOR_SENSOR = _env("FEDORA_MOJO_TABLET_MONITOR_SENSOR", "monitor-sensor")
+
+
+def parse_randr_kdl(text):
+    """Outputs from `cosmic-randr list --kdl`: {name: {enabled, transform,
+    mode: (width, height, refresh_mhz)}}."""
+    outputs = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = re.match(r'output\s+"([^"]+)"(.*)\{$', line)
+        if m:
+            current = {"enabled": "enabled=#true" in m.group(2), "transform": "normal", "mode": None}
+            outputs[m.group(1)] = current
+            continue
+        if current is None:
+            continue
+        m = re.match(r'transform\s+"([^"]+)"', line)
+        if m:
+            current["transform"] = m.group(1)
+            continue
+        m = re.match(r"mode\s+(\d+)\s+(\d+)\s+(\d+)(.*)$", line)
+        if m and "current=#true" in m.group(4):
+            current["mode"] = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return outputs
+
+
+def internal_output(outputs):
+    for name, info in outputs.items():
+        if INTERNAL_OUTPUT.match(name) and info["enabled"] and info["mode"]:
+            return name, info
+    return None, None
+
+
+def rotated_transform(base, orientation):
+    """cosmic-randr transform for the panel's own transform plus the
+    accelerometer orientation (iio-sensor-proxy names, wl_output's
+    counter-clockwise degrees, as GNOME maps them). None if unknown."""
+    if base not in TRANSFORM_DEGREES or orientation not in ORIENTATION_DEGREES:
+        return None
+    return DEGREES_TRANSFORM[(TRANSFORM_DEGREES[base] + ORIENTATION_DEGREES[orientation]) % 360]
+
+
+def parse_orientation(line):
+    m = re.search(r"orientation(?: changed)?: ([a-z-]+)", line)
+    return m.group(1) if m else None
+
+
+def randr_outputs():
+    try:
+        out = subprocess.run([RANDR, "list", "--kdl"], capture_output=True, text=True,
+                             timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as err:
+        log(f"cosmic-randr list failed: {err}")
+        return {}
+    return parse_randr_kdl(out)
+
+
+def randr_set(name, mode, transform):
+    width, height, refresh = mode
+    cmd = [RANDR, "mode", name, str(width), str(height),
+           "--refresh", f"{refresh / 1000:.3f}", "--transform", transform]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True)
+        return True
+    except (OSError, subprocess.SubprocessError) as err:
+        log(f"{' '.join(cmd)} failed: {err}")
+        return False
+
+
+class Rotator:
+    def __init__(self):
+        self.proc = None
+        self.output = None
+        self.base = None
+        self.applied = None
+
+    def start(self):
+        if not shutil.which(MONITOR_SENSOR) or not shutil.which(RANDR):
+            log("monitor-sensor or cosmic-randr missing; not rotating")
+            return
+        name, info = internal_output(randr_outputs())
+        if not name:
+            log("no built-in screen found; not rotating")
+            return
+        if info["transform"] not in TRANSFORM_DEGREES:
+            log(f"{name} is {info['transform']}; not rotating a flipped screen")
+            return
+        self.output, self.base, self.applied = name, info["transform"], info["transform"]
+        os.makedirs(marker_dir(), exist_ok=True)
+        write_atomic(os.path.join(marker_dir(), ROTATION_MARKER), f"{name} {self.base}\n")
+        # g_print is block-buffered on a pipe; stdbuf makes it line-buffered.
+        cmd = [MONITOR_SENSOR, "--accel"]
+        if shutil.which("stdbuf"):
+            cmd = ["stdbuf", "-oL"] + cmd
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, bufsize=1)
+        log(f"rotating {name} with the accelerometer (base {self.base})")
+
+    def handle_line(self, line):
+        orientation = parse_orientation(line)
+        if not orientation or not self.output:
+            return
+        transform = rotated_transform(self.base, orientation)
+        if not transform or transform == self.applied:
+            return
+        info = randr_outputs().get(self.output)
+        if info and info["mode"] and randr_set(self.output, info["mode"], transform):
+            self.applied = transform
+            log(f"{orientation}: {self.output} -> {transform}")
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+        restore_rotation()
+        self.output = self.base = self.applied = None
+
+
+def restore_rotation():
+    """Put the built-in screen back the way it was before tablet mode, from
+    the marker file, so a crash or logout in tablet mode is undone too."""
+    marker = os.path.join(marker_dir(), ROTATION_MARKER)
+    saved = _read(marker).split()
+    if len(saved) != 2:
+        return
+    name, base = saved
+    info = randr_outputs().get(name)
+    if not info or not info["mode"]:
+        # Compositor gone (logout) or screen off: keep the marker, and the
+        # next session start puts the screen back.
+        return
+    if info["transform"] != base:
+        if not randr_set(name, info["mode"], base):
+            return
+        log(f"{name} back to {base}")
+    os.unlink(marker)
+
+
+# ---------------------------------------------------------------- session
+
+class Inotify:
+    IN_CLOSE_WRITE = 0x08
+    IN_MOVED_TO = 0x80
+    IN_CREATE = 0x100
+    IN_DELETE = 0x200
+    IN_DELETE_SELF = 0x400
+    IN_IGNORED = 0x8000
+
+    def __init__(self, path):
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        mask = self.IN_CLOSE_WRITE | self.IN_MOVED_TO | self.IN_CREATE | self.IN_DELETE | self.IN_DELETE_SELF
+        if libc.inotify_add_watch(self.fd, os.fsencode(path), mask) < 0:
+            err = ctypes.get_errno()
+            os.close(self.fd)
+            raise OSError(err, f"inotify_add_watch {path}")
+
+    def drain(self):
+        """Read pending events; False once the watched directory is gone."""
+        alive = True
+        try:
+            while True:
+                data = os.read(self.fd, 4096)
+                if not data:
+                    break
+                offset = 0
+                while offset + 16 <= len(data):
+                    _, mask, _, length = struct.unpack_from("iIII", data, offset)
+                    if mask & (self.IN_DELETE_SELF | self.IN_IGNORED):
+                        alive = False
+                    offset += 16 + length
+        except BlockingIOError:
+            pass
+        return alive
+
+
+def session(max_seconds=None):
+    conf = load_conf()
+    rotator = Rotator()
+    active = False
+
+    def enter():
+        if conf["OSK"]:
+            osk_enter()
+        if conf["ROTATE"]:
+            rotator.start()
+
+    def leave():
+        rotator.stop()
+        osk_leave(hide=conf["OSK"])
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    started = time.monotonic()
+    try:
+        # Undo anything a previous session left behind if it died in
+        # tablet mode, before looking at the current state.
+        if not read_state():
+            leave()
+        try:
+            watch = Inotify(STATE_DIR)
+        except OSError as err:
+            log(f"not watching {STATE_DIR}: {err}")
+            return 0
+        while True:
+            tablet = read_state()
+            if tablet and not active:
+                log("tablet mode")
+                enter()
+                active = True
+            elif not tablet and active:
+                log("laptop mode")
+                leave()
+                active = False
+
+            fds = [watch.fd]
+            if rotator.proc and rotator.proc.stdout:
+                fds.append(rotator.proc.stdout)
+            timeout = None
+            if max_seconds is not None:
+                timeout = max(0.0, max_seconds - (time.monotonic() - started))
+                if timeout == 0:
+                    return 0
+            ready, _, _ = select.select(fds, [], [], timeout)
+            if watch.fd in ready and not watch.drain():
+                log(f"{STATE_DIR} went away; tablet-mode daemon stopped")
+                return 0
+            if rotator.proc and rotator.proc.stdout in ready:
+                line = rotator.proc.stdout.readline()
+                if line:
+                    rotator.handle_line(line)
+                else:
+                    log("monitor-sensor exited; screen stays as it is")
+                    rotator.proc.wait()
+                    rotator.proc = None
+    finally:
+        if active or any(os.path.exists(os.path.join(marker_dir(), m))
+                         for m in (OSK_MARKER, ROTATION_MARKER)):
+            leave()
+
+
+# ----------------------------------------------------------------- status
+
+def quirks_off():
+    return "BEGIN fedora-mojo tablet-mode off" in _read(QUIRKS)
+
+
+def status():
+    conf = load_conf()
+    word = {True: "on", False: "off"}
+    print(f"Automatic tablet mode: {word[conf['TABLET_MODE']]}"
+          f" (keyboard pop-up {word[conf['OSK']]}, rotation {word[conf['ROTATE']]})")
+    if quirks_off():
+        print(f"  libinput told not to turn the keyboard/touchpad off ({QUIRKS})")
+    switches = find_switches(include_ours=True)
+    if switches:
+        for name, path in switches:
+            kind = "made from the lid angle" if name == UINPUT_NAME else "kernel"
+            print(f"Tablet-mode switch: {name} ({path}, {kind})")
+    else:
+        print("Tablet-mode switch: none")
+    angle_path = find_lid_angle()
+    if angle_path:
+        angle = read_angle(angle_path)
+        print(f"Lid angle sensor: {angle_path} = {angle if angle is not None else '?'} degrees"
+              f" (tablet at >= {TABLET_ON_ANGLE}, laptop at <= {TABLET_OFF_ANGLE})")
+    accel = []
+    try:
+        for entry in sorted(os.listdir(SYS_IIO)):
+            if os.path.exists(os.path.join(SYS_IIO, entry, "in_accel_x_raw")):
+                accel.append(f"{_read(os.path.join(SYS_IIO, entry, 'name'))} ({entry})")
+    except FileNotFoundError:
+        pass
+    print("Accelerometers: " + (", ".join(accel) if accel else "none"))
+    state = read_state()
+    print("Current mode: " + {None: "unknown (tablet-mode daemon not running)",
+                              True: "tablet", False: "laptop"}[state])
+    if not switches and not angle_path:
+        print("This machine doesn't report tablet mode, so nothing changes when it is folded.")
+    return 0
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in ("daemon", "session", "status"):
+        print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
+        return 2
+    return {"daemon": daemon, "session": session, "status": status}[argv[1]]()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

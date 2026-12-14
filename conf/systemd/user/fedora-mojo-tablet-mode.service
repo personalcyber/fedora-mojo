@@ -1,0 +1,12 @@
+[Unit]
+Description=Pop up the on-screen keyboard and rotate the screen in tablet mode
+Documentation=https://github.com/personalcyber/fedora-mojo/blob/master/docs/adr/0010-tablet-mode-on-2-in-1-convertibles.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Needs WAYLAND_DISPLAY (for cosmic-randr), which start-cosmic imports into
+# the user manager before graphical-session.target.
+ExecStart=/usr/libexec/fedora-mojo/tablet-mode session
+Restart=on-failure
+RestartSec=5

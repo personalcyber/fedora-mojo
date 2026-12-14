@@ -1,0 +1,15 @@
+# Appended to /etc/libinput/local-overrides.quirks by `ujust tablet-mode off`
+# (issue #55, ADR 0010): libinput turns the internal keyboard, touchpad and
+# pointing stick off by itself while a SW_TABLET_MODE switch is on; these
+# sections tell it not to on this machine. `ujust tablet-mode on` removes them.
+[Fedora Mojo tablet mode off: keyboards]
+MatchUdevType=keyboard
+ModelTabletModeNoSuspend=1
+
+[Fedora Mojo tablet mode off: touchpads]
+MatchUdevType=touchpad
+ModelTabletModeNoSuspend=1
+
+[Fedora Mojo tablet mode off: pointing sticks]
+MatchUdevType=pointingstick
+ModelTabletModeNoSuspend=1

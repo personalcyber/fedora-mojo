@@ -266,6 +266,38 @@ RUN set -eu; \
     chmod 0755 /usr/libexec/fedora-mojo/charge-limit /usr/lib/systemd/system-sleep/fedora-mojo-charge-limit; \
     systemctl enable fedora-mojo-charge-limit.service
 
+# Tablet mode on 2-in-1 convertibles (issue #55, ADR 0010). libinput, inside
+# cosmic-comp, already turns the built-in keyboard, touchpad and pointing
+# stick off while the kernel's SW_TABLET_MODE switch is on (USB and Bluetooth
+# ones keep working), and COSMIC has its own on-screen keyboard (cosmic-osk,
+# started by cosmic-session, with a keyboard button on the login and lock
+# screens). This adds what COSMIC 1.12 lacks:
+# - a system helper that follows the switch and publishes it in /run; on
+#   Chromebooks whose EC reports a lid angle but no switch, it makes the
+#   switch itself (uinput) so libinput still turns the keyboard off;
+# - a user helper that, in tablet mode only, turns on cosmic-osk's "show on
+#   text input" setting and rotates the built-in screen with the
+#   accelerometer (iio-sensor-proxy + cosmic-randr), and undoes both after;
+# - `ujust tablet-mode` to show what a machine reports, or turn it off.
+# Nothing runs on laptops without a tablet-mode switch or lid angle sensor.
+# libinput-utils is for diagnosing switches and quirks on a machine
+# (`sudo libinput debug-events`, `libinput quirks list`).
+COPY scripts/tablet-mode /usr/libexec/fedora-mojo/tablet-mode
+COPY conf/systemd/system/fedora-mojo-tablet-mode.service /usr/lib/systemd/system/fedora-mojo-tablet-mode.service
+COPY conf/systemd/user/fedora-mojo-tablet-mode.path conf/systemd/user/fedora-mojo-tablet-mode.service /usr/lib/systemd/user/
+COPY conf/udev/rules.d/80-fedora-mojo-tablet-mode.rules /usr/lib/udev/rules.d/80-fedora-mojo-tablet-mode.rules
+COPY conf/libinput/tablet-mode-off.quirks /usr/share/fedora-mojo/tablet-mode-off.quirks
+RUN set -eu; \
+    dnf install -y cosmic-osk cosmic-randr iio-sensor-proxy libinput-utils; \
+    dnf clean all; \
+    for b in cosmic-osk cosmic-randr monitor-sensor libinput; do command -v "$b" > /dev/null || { echo "$b missing"; exit 1; }; done; \
+    chmod 0755 /usr/libexec/fedora-mojo/tablet-mode; \
+    chmod 0644 /usr/lib/systemd/system/fedora-mojo-tablet-mode.service /usr/lib/systemd/user/fedora-mojo-tablet-mode.path \
+      /usr/lib/systemd/user/fedora-mojo-tablet-mode.service /usr/lib/udev/rules.d/80-fedora-mojo-tablet-mode.rules \
+      /usr/share/fedora-mojo/tablet-mode-off.quirks; \
+    systemctl enable fedora-mojo-tablet-mode.service; \
+    systemctl --global enable fedora-mojo-tablet-mode.path
+
 # Chromebook-specific ALSA UCM profiles not yet upstreamed into alsa-ucm-conf,
 # pinned to an exact commit (tag 0.8's SHA — a git tag ref is not immutable,
 # unlike a commit SHA). Everything must land under ucm2/conf.d/ — alsa-lib's
