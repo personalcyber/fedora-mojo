@@ -74,6 +74,70 @@ chromebook-keyboard:
     fi
     echo "Log out and back in for the change to take effect."
 
+# Tablet mode on 2-in-1 convertibles (issue #55): folding the screen back
+# turns off the built-in keyboard and touchpad, pops the on-screen keyboard
+# up on text fields and rotates the screen. With no argument, show what this
+# machine reports. `off` stops all of it on this machine (if detection
+# misfires), `on` undoes that; `rotation on|off` and `keyboard on|off`
+# switch just the screen rotation or just the keyboard pop-up.
+#
+# Show or change tablet mode on 2-in-1 convertibles
+tablet-mode *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{args}}
+    CONF=/etc/fedora-mojo/tablet-mode.conf
+    QUIRKS=/etc/libinput/local-overrides.quirks
+    BEGIN='# BEGIN fedora-mojo tablet-mode off'
+    END='# END fedora-mojo tablet-mode off'
+    usage() {
+        echo "usage: ujust tablet-mode [status | on | off | rotation on|off | keyboard on|off]" >&2
+        exit 2
+    }
+    set_key() { # set_key KEY on|off
+        sudo mkdir -p "$(dirname "$CONF")"
+        sudo touch "$CONF"
+        sudo sed -i "/^$1=/d" "$CONF"
+        echo "$1=$2" | sudo tee -a "$CONF" > /dev/null
+    }
+    remove_quirks() {
+        [ -f "$QUIRKS" ] && sudo sed -i "/^$BEGIN/,/^$END/d" "$QUIRKS"
+        return 0
+    }
+    case "${1:-status}" in
+        status)
+            exec /usr/libexec/fedora-mojo/tablet-mode status
+            ;;
+        off)
+            set_key TABLET_MODE off
+            remove_quirks
+            sudo mkdir -p "$(dirname "$QUIRKS")"
+            # libinput turns the internal keyboard, touchpad and pointing
+            # stick off by itself on SW_TABLET_MODE; these sections tell it not to.
+            { echo "$BEGIN"; cat /usr/share/fedora-mojo/tablet-mode-off.quirks; echo "$END"; } \
+                | sudo tee -a "$QUIRKS" > /dev/null
+            sudo systemctl restart fedora-mojo-tablet-mode.service
+            echo "Tablet mode turned off on this machine. Reboot so the keyboard and touchpad"
+            echo "stay on when the screen is folded back."
+            ;;
+        on)
+            set_key TABLET_MODE on
+            remove_quirks
+            sudo systemctl restart fedora-mojo-tablet-mode.service
+            echo "Tablet mode turned on. Reboot so libinput picks the change up."
+            ;;
+        rotation|keyboard)
+            key=ROTATE; [ "$1" = keyboard ] && key=OSK
+            case "${2:-}" in on|off) ;; *) usage ;; esac
+            set_key "$key" "$2"
+            systemctl --user try-restart fedora-mojo-tablet-mode.service 2> /dev/null || true
+            echo "Done."
+            ;;
+        *)
+            usage
+            ;;
+    esac
+
 # Install the ArtCraft office apps (WordCraft, GridCraft, DeckCraft, PdfCraft)
 # system-wide from the FlatPark remote, commit-pinned and verified. Run once
 # when setting up a machine/first user; needs network and sudo. (They are not

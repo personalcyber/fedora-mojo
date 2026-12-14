@@ -136,7 +136,7 @@ re-verifies the image on every change before it's published.
   `chromebook-keyboard`, `tailscale-up`, `tailscale-down`, `bios`,
   `bios-info`, `logs-this-boot`, `logs-last-boot`, `check-local-overrides`,
   `clean-system`, `admin-group`, `toggle-tpm2`, `hibernate-setup`,
-  `battery-limit`, `fingerprint`, `pin`, ...). Bare `ujust` lists them too, and extra
+  `battery-limit`, `tablet-mode`, `fingerprint`, `pin`, ...). Bare `ujust` lists them too, and extra
   recipes can be dropped into `/etc/fedora-mojo/60-custom.just`.
 - **Unattended updates**: a daily systemd timer stages the newest
   published image (applied on next boot, never an automatic reboot) and
@@ -230,6 +230,46 @@ override tuned's until the next profile switch or reboot, and its USB
 autosuspend can make some mice and keyboards stop responding. If a
 laptop runs hot or throttles oddly with thermald, turn it off with
 `sudo systemctl disable --now thermald`.
+
+### Tablet mode (2-in-1 convertibles)
+
+On a convertible laptop or Chromebook, folding the screen back into
+tablet mode:
+
+- turns the built-in keyboard, touchpad and pointing stick off (USB and
+  Bluetooth keyboards and mice keep working). libinput does this itself
+  whenever the kernel reports the `SW_TABLET_MODE` switch;
+- makes COSMIC's on-screen keyboard pop up whenever a text field is
+  focused (unless you already turned that on in Settings, Accessibility,
+  On-screen keyboard, in which case it is left alone);
+- rotates the built-in screen to follow the accelerometer.
+
+Folding it back undoes all three and hides the on-screen keyboard. On the
+login and lock screens, tap the keyboard button at the bottom to show the
+on-screen keyboard; fingerprint and PIN unlock (below) also work.
+Laptops that can't fold are not affected: nothing runs on them. See
+[ADR 0010](docs/adr/0010-tablet-mode-on-2-in-1-convertibles.md).
+
+Chromebooks whose embedded controller reports a hinge angle but no
+tablet-mode switch get one made from the angle (tablet from 200 degrees,
+laptop again below 160).
+
+```sh
+ujust tablet-mode                  # what this machine reports: switch, lid angle, accelerometer, current mode
+ujust tablet-mode off              # never change anything when folded (then reboot); `on` undoes it
+ujust tablet-mode rotation off     # keep the screen as it is in tablet mode; `on` again to rotate
+ujust tablet-mode keyboard off     # don't pop the on-screen keyboard up automatically
+sudo libinput debug-events         # watch "SWITCH_TOGGLE ... switch tablet-mode state 1/0" while folding
+```
+
+If a model reports tablet mode wrongly (keyboard turns off in laptop
+mode, or never in tablet mode), `ujust tablet-mode off` is the quick fix.
+For a lasting per-model fix, add a libinput quirk to
+`/etc/libinput/local-overrides.quirks`, for example
+`ModelTabletModeSwitchUnreliable=1` for a switch that lies or
+`ModelTabletModeNoSuspend=1` for a keyboard the firmware already turns
+off; check it with `libinput quirks list /dev/input/eventN`. Please add
+any model that needs one to issue #55 so it can ship in the image.
 
 ### Supply-chain integrity
 

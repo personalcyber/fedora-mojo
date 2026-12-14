@@ -1,0 +1,8 @@
+# Start the tablet-mode helper (issue #55, ADR 0010) when a switch device or a
+# Chromebook EC lid angle sensor appears; some drivers (intel-vbtn, intel-hid)
+# add their tablet-mode switch only on the first fold, after boot. The helper
+# exits at once on a laptop without a tablet-mode switch or lid angle sensor.
+ACTION=="remove", GOTO="fedora_mojo_tablet_mode_end"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_SWITCH}=="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="fedora-mojo-tablet-mode.service"
+SUBSYSTEM=="iio", ATTR{name}=="cros-ec-lid-angle", TAG+="systemd", ENV{SYSTEMD_WANTS}+="fedora-mojo-tablet-mode.service"
+LABEL="fedora_mojo_tablet_mode_end"

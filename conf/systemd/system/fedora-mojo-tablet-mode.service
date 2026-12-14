@@ -1,0 +1,24 @@
+[Unit]
+Description=Follow the tablet-mode switch of 2-in-1 convertibles
+Documentation=https://github.com/personalcyber/fedora-mojo/blob/master/docs/adr/0010-tablet-mode-on-2-in-1-convertibles.md
+# Also pulled in by udev (80-fedora-mojo-tablet-mode.rules) when a switch or
+# a Chromebook lid angle sensor appears. On a laptop without either it exits
+# at once, and its runtime directory (which the user side watches) goes away.
+After=systemd-udev-trigger.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/fedora-mojo/tablet-mode daemon
+RuntimeDirectory=fedora-mojo-tablet-mode
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+
+[Install]
+WantedBy=multi-user.target

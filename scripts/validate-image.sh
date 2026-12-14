@@ -333,6 +333,32 @@ check "charge-limit helper installed, runs before upower and after resume" \
 check "charge-limit helper is a no-op when no limit is set" \
   "/usr/libexec/fedora-mojo/charge-limit apply && /usr/libexec/fedora-mojo/charge-limit status"
 
+# Tablet mode on 2-in-1 convertibles (issue #55, ADR 0010).
+check "on-screen keyboard, screen rotation tools and libinput tools present" \
+  "rpm -q cosmic-osk cosmic-randr iio-sensor-proxy libinput-utils && command -v cosmic-osk monitor-sensor cosmic-randr libinput"
+
+check "tablet-mode helper installed, enabled, and units valid" \
+  "test -x /usr/libexec/fedora-mojo/tablet-mode && \
+   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/libexec/fedora-mojo/tablet-mode && \
+   systemctl is-enabled fedora-mojo-tablet-mode.service && \
+   test -L /etc/systemd/user/graphical-session.target.wants/fedora-mojo-tablet-mode.path && \
+   systemd-analyze verify /usr/lib/systemd/system/fedora-mojo-tablet-mode.service && \
+   udevadm verify /usr/lib/udev/rules.d/80-fedora-mojo-tablet-mode.rules"
+
+# Empty fake sysfs, so the CI host's own devices can't change the outcome.
+check "tablet-mode helper is a no-op without a tablet-mode switch" \
+  "set -e; e=\$(mktemp -d); export FEDORA_MOJO_TABLET_SYS_INPUT=\$e FEDORA_MOJO_TABLET_SYS_IIO=\$e; \
+   /usr/libexec/fedora-mojo/tablet-mode daemon | grep -q 'not a convertible'; \
+   test ! -e /run/fedora-mojo-tablet-mode/state; /usr/libexec/fedora-mojo/tablet-mode status"
+
+# What `ujust tablet-mode off` appends must parse next to libinput's own quirks.
+check "tablet-mode-off libinput quirks are valid" \
+  "set -e; d=\$(mktemp -d); cp /usr/share/libinput/*.quirks \"\$d\"/; \
+   cp /usr/share/fedora-mojo/tablet-mode-off.quirks \"\$d\"/99-fedora-mojo-tablet-mode-off.quirks; \
+   libinput quirks validate --data-dir \"\$d\""
+
+check_recipe_syntax "tablet-mode"
+
 # Fingerprint and PIN unlock for the lock screen (issue #44, ADR 0007).
 check "fprintd and its PAM module present" \
   "rpm -q fprintd fprintd-pam && test -f /usr/lib64/security/pam_fprintd.so"
