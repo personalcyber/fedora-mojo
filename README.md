@@ -326,6 +326,8 @@ Fedora Mojo is a rolling release, numbered like Fedora's Atomic desktops:
 `45.20261222.0` is the Fedora release, the build date (UTC), and a counter
 that starts at 0 each day. The counter can skip a number when a build fails.
 Builds that aren't published (pull requests and local builds) are `45.0.dev`.
+Each version is also a [GitHub release](https://github.com/personalcyber/fedora-mojo/releases)
+listing the pull requests that went into it.
 
 `bootc status` shows the version of the running, staged and rollback images.
 It is also in the boot menu and in `/etc/os-release` (`IMAGE_VERSION`). To put
