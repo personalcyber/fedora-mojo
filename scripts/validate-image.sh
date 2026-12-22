@@ -5,33 +5,50 @@ set -euo pipefail
 
 IMAGE="${1:?Usage: validate-image.sh <image-ref>}"
 
-failures=0
+# Each check runs in its own container, a few at a time; finish_checks prints
+# the results in the order below.
+max_jobs="$(nproc)"
+checks=0
+results="$(mktemp -d)"
+trap 'rm -rf "$results"' EXIT
+
+# start_check <description> <stdin> <podman run arguments...>
+start_check() {
+  local description="$1" input="$2" result
+  shift 2
+  checks=$((checks + 1))
+  result="$results/$checks"
+  while [ "$(jobs -rp | wc -l)" -ge "$max_jobs" ]; do wait -n || true; done
+  {
+    if podman run --rm "$@" < "$input" > "$result.output" 2>&1; then
+      echo "PASS: $description" > "$result"
+    else
+      { echo "FAIL: $description"; sed 's/^/  /' "$result.output"; } > "$result"
+    fi
+  } &
+}
 
 check() {
-  local description="$1"
-  local command="$2"
-  local output
-  if output=$(podman run --rm "$IMAGE" bash -c "$command" 2>&1); then
-    echo "PASS: $description"
-  else
-    echo "FAIL: $description"
-    echo "$output" | sed 's/^/  /'
-    failures=$((failures + 1))
-  fi
+  start_check "$1" /dev/null "$IMAGE" bash -c "$2"
 }
 
 # check_script <description> <file>: like check, but runs a script file
 # inside the image (fed on stdin), for checks too long for one command line.
 check_script() {
-  local description="$1"
-  local file="$2"
-  local output
-  if output=$(podman run --rm -i "$IMAGE" bash -s < "$file" 2>&1); then
-    echo "PASS: $description"
-  else
-    echo "FAIL: $description"
-    echo "$output" | sed 's/^/  /'
-    failures=$((failures + 1))
+  start_check "$1" "$2" -i "$IMAGE" bash -s
+}
+
+# A check only counts as passed if it recorded a PASS.
+finish_checks() {
+  local i failures=0
+  wait
+  for ((i = 1; i <= checks; i++)); do
+    cat "$results/$i" || echo "FAIL: check $i left no result"
+    [[ "$(head -n 1 "$results/$i" 2> /dev/null)" == PASS:* ]] || failures=$((failures + 1))
+  done
+  if [ "$failures" -gt 0 ]; then
+    echo "$failures check(s) failed."
+    exit 1
   fi
 }
 
@@ -408,9 +425,5 @@ check "image version '$version_label' is the same in the image label and os-rele
 check "bootc default root filesystem set (needed by bootc-image-builder)" \
   "grep -qx 'type = \"xfs\"' /usr/lib/bootc/install/00-fedora-mojo.toml"
 
-if [ "$failures" -gt 0 ]; then
-  echo "$failures check(s) failed."
-  exit 1
-fi
-
+finish_checks
 echo "All checks passed."
