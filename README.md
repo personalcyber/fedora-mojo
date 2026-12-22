@@ -311,13 +311,32 @@ request before anything is published.
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds
 and validates the image on every push and pull request. On a push to
-`master` it additionally publishes the image to GHCR, tagged both
-`:latest` and with the commit SHA:
+`master` it additionally publishes the image to GHCR under these tags:
 
+| Tag | Example | Points at |
+| --- | --- | --- |
+| `latest` | `latest` | The newest release. Machines follow this one by default. |
+| Fedora release | `45` | The newest release built on that Fedora release. |
+| Version | `45.20261222.0` | One release. |
+| Commit | `<commit-sha>` | The release built from that commit. |
+
+#### Version numbers
+
+Fedora Mojo is a rolling release, numbered like Fedora's Atomic desktops:
+`45.20261222.0` is the Fedora release, the build date (UTC), and a counter
+that starts at 0 each day. The counter can skip a number when a build fails.
+Builds that aren't published (pull requests and local builds) are `45.0.dev`.
+
+`bootc status` shows the version of the running, staged and rollback images.
+It is also in the boot menu and in `/etc/os-release` (`IMAGE_VERSION`). To put
+a machine on one particular release, and later back on the rolling one:
+
+```sh
+sudo bootc switch ghcr.io/<repository_owner>/fedora-mojo:45.20261222.0   # gets no image updates while on this
+sudo bootc switch ghcr.io/<repository_owner>/fedora-mojo:latest
 ```
-ghcr.io/<repository_owner>/fedora-mojo:latest
-ghcr.io/<repository_owner>/fedora-mojo:<commit-sha>
-```
+
+See [ADR 0012](docs/adr/0012-number-releases-by-fedora-release-and-build-date.md).
 
 No manual steps are required for this — merging to `master` is what
 triggers a publish. To build and validate locally instead (e.g. before
@@ -359,7 +378,7 @@ This produces `output/bootiso/install.iso`. A few things worth knowing:
   config, pass its path as the second argument.
 - By default this builds from the published `:latest` image; pass a
   different ref as the first argument (e.g.
-  `./scripts/build-iso.sh ghcr.io/<owner>/fedora-mojo:<commit-sha>`) to
+  `./scripts/build-iso.sh ghcr.io/<owner>/fedora-mojo:45.20261222.0`) to
   build from a specific build instead.
 
 ### 3. Provision a new machine from the image
