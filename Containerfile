@@ -1,17 +1,25 @@
-# TEMPORARY: RPM Fusion's release packages changed; check who signed them
-FROM registry.fedoraproject.org/fedora:45 AS rpmfusion-probe
-RUN set -eu; dnf install -y -q distribution-gpg-keys cpio; cd /tmp; \
-    for r in free nonfree; do \
-      echo "=== PROBE $r"; f=$r.rpm; \
-      curl -fsSL -w '%{url_effective}\n' -o $f https://mirrors.rpmfusion.org/$r/fedora/rpmfusion-$r-release-45.noarch.rpm; \
-      sha256sum $f; mkdir db-$r; \
-      ls -l /usr/share/distribution-gpg-keys/rpmfusion/*$r*45*; \
-      rpmkeys --dbpath /tmp/db-$r --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-$r-fedora-45 || true; \
-      rpmkeys --dbpath /tmp/db-$r --checksig -v $f || true; \
-      rpm -qp --qf '%{NEVRA} built %{BUILDTIME:date} on %{BUILDHOST}\n' $f; rpm -qp --changelog $f | head -12; echo "--- scripts"; rpm -qp --scripts $f; echo "--- files"; rpm -qpl $f; \
-      mkdir x-$r; (cd x-$r; rpm2cpio ../$f | cpio -idm --quiet; cat etc/yum.repos.d/*.repo | grep -E '^(\[|baseurl|metalink|mirrorlist|gpg|enabled)'; \
-        for k in $(find . -name '*GPG-KEY*45*' -type f); do sha256sum $k; done); \
-    done; sha256sum /usr/share/distribution-gpg-keys/rpmfusion/*45* || true; echo PROBE DONE; exit 1
+# TEMPORARY: try RPM Fusion's updated release packages on the base image
+FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45 AS rpmfusion-probe
+RUN set -eu; dnf install -y -q distribution-gpg-keys; echo '=== PROBE'; \
+    curl -fsSL -o /tmp/rpmfusion-free.rpm https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm; \
+    sha256sum /tmp/rpmfusion-free.rpm; mkdir /tmp/db-free; rpmkeys --dbpath /tmp/db-free --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-45; rpmkeys --dbpath /tmp/db-free --checksig -v /tmp/rpmfusion-free.rpm; rpm -qp --scripts /tmp/rpmfusion-free.rpm; rpm -qpl /tmp/rpmfusion-free.rpm; \
+    curl -fsSL -o /tmp/rpmfusion-nonfree.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
+    sha256sum /tmp/rpmfusion-nonfree.rpm; mkdir /tmp/db-nonfree; rpmkeys --dbpath /tmp/db-nonfree --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-nonfree-fedora-45; rpmkeys --dbpath /tmp/db-nonfree --checksig -v /tmp/rpmfusion-nonfree.rpm; rpm -qp --scripts /tmp/rpmfusion-nonfree.rpm; rpm -qpl /tmp/rpmfusion-nonfree.rpm; \
+    dnf install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
+    rm -f /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
+    rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-before.txt; \
+    dnf install -y ffmpeg intel-media-driver libva-intel-driver --allowerasing; \
+    rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-after.txt; \
+    removed="$(comm -23 /tmp/pkgs-before.txt /tmp/pkgs-after.txt)"; \
+    rm -f /tmp/pkgs-before.txt /tmp/pkgs-after.txt; \
+    allowed_sorted="$(printf '%s\n' ffmpeg-free libavcodec-free libavdevice-free libavfilter-free libavformat-free libavutil-free libswresample-free libswscale-free | sort)"; \
+    removed_sorted="$(printf '%s\n' "$removed" | sort)"; \
+    if [ "$removed_sorted" != "$allowed_sorted" ]; then \
+      echo "Unexpected package removal during ffmpeg swap. Removed: $removed"; \
+      exit 1; \
+    fi; \
+    dnf config-manager disable rpmfusion-free rpmfusion-free-updates rpmfusion-nonfree rpmfusion-nonfree-updates; \
+    dnf clean all; echo '=== AFTER'; dnf repolist --all | grep -i fusion; cat /usr/share/dnf5/repos.d/rpmfusion-*free.repo /usr/share/dnf5/vendors.d/rpmfusion* ; ls -R /etc/dnf /etc/yum.repos.d; cat /etc/dnf/repos.override.d/* || true; echo PROBE DONE; exit 1
 
 # Build-time-only stage for generating Firefox's policies.json from
 # policies.yaml via the Firefox Policy Generator (personalcyber/
