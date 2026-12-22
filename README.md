@@ -552,6 +552,8 @@ If you fork this for your own deployment:
 
 - [`GLOSSARY.md`](GLOSSARY.md) — domain vocabulary used throughout
   this repo's issues, commits, and docs.
+- [`docs/branch-protection.md`](docs/branch-protection.md) — the rules
+  for `master`, and how to import them into GitHub.
 - [`docs/adr/`](docs/adr/) — architecture decision records explaining
   trade-offs made along the way (nonfree codecs via RPM Fusion,
   isolated per-user Homebrew).
