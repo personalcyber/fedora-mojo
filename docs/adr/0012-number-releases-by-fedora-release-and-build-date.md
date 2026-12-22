@@ -6,6 +6,8 @@ The date is the UTC day the CI run was created, and `N` is how many pushes to `m
 
 In os-release the base image's number is replaced in `VERSION`, `PRETTY_NAME` and `OSTREE_VERSION`, so the boot menu tells our releases apart. `ID` and `VERSION_ID` stay Fedora's, because dnf and other tools depend on them. Pull request and local builds are `45.0.dev`, so they can't be mistaken for a release.
 
+Once the image is pushed, a separate CI job creates a git tag and a GitHub release with the same number, with notes generated from the merged pull requests, so the number and its changes can be seen on GitHub. It is separate because it needs write access to the repository, which the build job, also run for pull requests, shouldn't have.
+
 Moving to a new Fedora release means changing the default `IMAGE_VERSION` in the `Containerfile` together with the base image tag; the build fails if they disagree.
 
-Considered and rejected: git tags or GitHub releases (every merge already publishes, so they add a step and write access without telling anyone more); the CI run number as the last part (unique, but it doesn't restart each day as Fedora's does).
+Considered and rejected: the CI run number as the last part (unique, but it doesn't restart each day as Fedora's does).

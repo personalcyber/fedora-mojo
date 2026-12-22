@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     permissions:
       actions: read # count today's builds, for the version number
       contents: read
@@ -69,3 +71,29 @@ jobs:
             podman tag fedora-mojo:ci "$IMAGE:$tag"
             podman push "$IMAGE:$tag"
           done
+
+  # Show the release on GitHub: a tag and a release named after the version,
+  # with notes listing the pull requests since the previous one. A separate job,
+  # so the build itself (which also runs for pull requests) can't write to the
+  # repository.
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/fedora-mojo
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # A re-run keeps its version, so its release may already exist.
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "Release $VERSION already exists."
+            exit 0
+          fi
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes "Image: \`$IMAGE:$VERSION\`" --generate-notes
