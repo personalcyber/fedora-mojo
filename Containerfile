@@ -23,6 +23,7 @@ RUN set -eu; dnf install -y -q distribution-gpg-keys cpio; cd /tmp; \
 # pip, PySide6, the generator itself — ends up in the final image; only
 # the one generated JSON file crosses the COPY --from= boundary below.
 FROM docker.io/library/python:3.12-slim AS ffpolicy-builder
+COPY --from=rpmfusion-probe /tmp/probe-done /tmp/
 COPY requirements-ffpolicy.txt /tmp/requirements-ffpolicy.txt
 RUN set -eu; \
     python3 -c "import urllib.request; urllib.request.urlretrieve('https://github.com/personalcyber/firefox-policy-generator/archive/3e1dc2925b83f7220938fc3589a4c8dfe3667645.tar.gz', '/tmp/ffpolicy.tar.gz')"; \
