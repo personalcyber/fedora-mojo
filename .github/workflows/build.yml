@@ -10,6 +10,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
+      actions: read # count today's builds, for the version number
       contents: read
       packages: write
     steps:
@@ -29,8 +30,24 @@ jobs:
       - name: Test tablet-mode helper
         run: python3 scripts/test-tablet-mode.py
 
+      - name: Test image version scripts
+        run: ./scripts/test-image-version.sh
+
+      # Only published images get a release number; others are 45.0.dev.
+      - name: Compute release version
+        id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(./scripts/release-version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build image
-        run: podman build -t fedora-mojo:ci -f Containerfile .
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: podman build ${VERSION:+--build-arg "IMAGE_VERSION=$VERSION"} -t fedora-mojo:ci -f Containerfile .
 
       - name: Validate image
         run: ./scripts/validate-image.sh fedora-mojo:ci
@@ -41,10 +58,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: podman login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "$GH_TOKEN"
 
+      # The moving tags go last, so they never point at a half-published release.
       - name: Push image
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/fedora-mojo
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          podman tag fedora-mojo:ci "ghcr.io/${{ github.repository_owner }}/fedora-mojo:latest"
-          podman tag fedora-mojo:ci "ghcr.io/${{ github.repository_owner }}/fedora-mojo:${{ github.sha }}"
-          podman push "ghcr.io/${{ github.repository_owner }}/fedora-mojo:latest"
-          podman push "ghcr.io/${{ github.repository_owner }}/fedora-mojo:${{ github.sha }}"
+          for tag in "$VERSION" "$GITHUB_SHA" "${VERSION%%.*}" latest; do
+            podman tag fedora-mojo:ci "$IMAGE:$tag"
+            podman push "$IMAGE:$tag"
+          done

@@ -567,3 +567,17 @@ COPY conf/cosmic/com.system76.CosmicBackground/ /usr/share/cosmic/com.system76.C
 RUN mkdir -p /usr/lib/bootc/install && \
     printf '[install.filesystem.root]\ntype = "xfs"\n' \
       > /usr/lib/bootc/install/00-fedora-mojo.toml
+
+# Rolling release number (ADR 0012), e.g. 45.20261222.0. CI passes the real one
+# for a published image; any other build is 45.0.dev. bootc reads the label
+# (`bootc status`), and without it would show the base image's own version.
+# Last in the file because it changes on every release: anything after it would
+# never be cached.
+ARG IMAGE_VERSION=45.0.dev
+COPY scripts/set-image-version /tmp/set-image-version
+RUN set -eu; \
+    /tmp/set-image-version "$IMAGE_VERSION"; \
+    rm -f /tmp/set-image-version; \
+    cat /usr/lib/os-release
+LABEL org.opencontainers.image.version="$IMAGE_VERSION" \
+      version="$IMAGE_VERSION"
