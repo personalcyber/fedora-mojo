@@ -1,26 +1,3 @@
-# TEMPORARY: try RPM Fusion's updated release packages on the base image
-FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45 AS rpmfusion-probe
-RUN set -eu; dnf install -y -q distribution-gpg-keys; echo '=== PROBE'; \
-    curl -fsSL -o /tmp/rpmfusion-free.rpm https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm; \
-    sha256sum /tmp/rpmfusion-free.rpm; mkdir /tmp/db-free; rpmkeys --dbpath /tmp/db-free --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-45; rpmkeys --dbpath /tmp/db-free --checksig -v /tmp/rpmfusion-free.rpm; rpm -qp --scripts /tmp/rpmfusion-free.rpm; rpm -qpl /tmp/rpmfusion-free.rpm; \
-    curl -fsSL -o /tmp/rpmfusion-nonfree.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
-    sha256sum /tmp/rpmfusion-nonfree.rpm; mkdir /tmp/db-nonfree; rpmkeys --dbpath /tmp/db-nonfree --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-nonfree-fedora-45; rpmkeys --dbpath /tmp/db-nonfree --checksig -v /tmp/rpmfusion-nonfree.rpm; rpm -qp --scripts /tmp/rpmfusion-nonfree.rpm; rpm -qpl /tmp/rpmfusion-nonfree.rpm; \
-    dnf install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
-    rm -f /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
-    rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-before.txt; \
-    dnf install -y ffmpeg intel-media-driver libva-intel-driver --allowerasing; \
-    rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-after.txt; \
-    removed="$(comm -23 /tmp/pkgs-before.txt /tmp/pkgs-after.txt)"; \
-    rm -f /tmp/pkgs-before.txt /tmp/pkgs-after.txt; \
-    allowed_sorted="$(printf '%s\n' ffmpeg-free libavcodec-free libavdevice-free libavfilter-free libavformat-free libavutil-free libswresample-free libswscale-free | sort)"; \
-    removed_sorted="$(printf '%s\n' "$removed" | sort)"; \
-    if [ "$removed_sorted" != "$allowed_sorted" ]; then \
-      echo "Unexpected package removal during ffmpeg swap. Removed: $removed"; \
-      exit 1; \
-    fi; \
-    dnf config-manager disable rpmfusion-free rpmfusion-free-updates rpmfusion-nonfree rpmfusion-nonfree-updates; \
-    dnf clean all; echo '=== AFTER'; dnf repolist --all | grep -i fusion; cat /usr/share/dnf5/repos.d/rpmfusion-*free.repo /usr/share/dnf5/vendors.d/rpmfusion* ; ls -R /etc/dnf /etc/yum.repos.d; cat /etc/dnf/repos.override.d/* || true; echo PROBE DONE; exit 1
-
 # Build-time-only stage for generating Firefox's policies.json from
 # policies.yaml via the Firefox Policy Generator (personalcyber/
 # firefox-policy-generator). PySide6 is a hard dependency of the package
@@ -31,7 +8,6 @@ RUN set -eu; dnf install -y -q distribution-gpg-keys; echo '=== PROBE'; \
 # pip, PySide6, the generator itself — ends up in the final image; only
 # the one generated JSON file crosses the COPY --from= boundary below.
 FROM docker.io/library/python:3.12-slim AS ffpolicy-builder
-COPY --from=rpmfusion-probe /tmp/probe-done /tmp/
 COPY requirements-ffpolicy.txt /tmp/requirements-ffpolicy.txt
 RUN set -eu; \
     python3 -c "import urllib.request; urllib.request.urlretrieve('https://github.com/personalcyber/firefox-policy-generator/archive/3e1dc2925b83f7220938fc3589a4c8dfe3667645.tar.gz', '/tmp/ffpolicy.tar.gz')"; \
@@ -438,9 +414,9 @@ COPY conf/modprobe.d/inteldspcfg.conf /etc/modprobe.d/inteldspcfg.conf
 # deliberately re-enabling it — the packages already installed stay put.
 RUN set -eu; \
     curl -fsSL -o /tmp/rpmfusion-free.rpm https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm; \
-    echo '761100efc44f57e16dadec1780582f725028e212593740e955dbc7d5b2de81bb  /tmp/rpmfusion-free.rpm' | sha256sum -c -; \
+    echo '6f7f61e77f94f52ff46cd4ecf95302ff4f4409433e8b309eed267249c9f5ab75  /tmp/rpmfusion-free.rpm' | sha256sum -c -; \
     curl -fsSL -o /tmp/rpmfusion-nonfree.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
-    echo '04582bbbb8edf54cc5340d807fb57ae44fea2e8c513b1928a9637b518817328e  /tmp/rpmfusion-nonfree.rpm' | sha256sum -c -; \
+    echo 'cb9f9b90d42d19f68aef72b2ebeb5a50899ec0f6ec03a5eb55c0778812a33cbe  /tmp/rpmfusion-nonfree.rpm' | sha256sum -c -; \
     dnf install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rm -f /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-before.txt; \
