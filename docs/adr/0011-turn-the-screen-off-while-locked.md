@@ -1,0 +1,13 @@
+# Patch cosmic-idle so the screen goes off while the session is locked
+
+COSMIC's `cosmic-idle` 1.12.0 turns the screen off after `screen_off_time` (15 minutes by default) and then locks. It doesn't know whether the session is already locked, which leaves the screen on in these cases:
+
+1. **An app holds an idle inhibitor** (a browser playing a video, a call, a game), through D-Bus `org.freedesktop.ScreenSaver` or the Wayland idle-inhibit protocol. Lock by hand with one of those open and the timeout never runs. If an app takes an inhibitor after the screen went off, `cosmic-idle` turns the screen back on, and it stays on.
+2. **A monitor reconnects while the screen is off.** Some monitors drop off the bus when powered down and come back as a new output, which starts out on. `cosmic-idle` is still idle, so it never turns that output off.
+3. **The fade to black is not drawn on a locked screen.** `cosmic-comp` doesn't draw or schedule frames for layer surfaces under a session lock, and `cosmic-idle` waits for those frames before turning the screen off. It only gets one when something else redraws, such as the lock screen clock, so the screen goes off late.
+
+We carry a patch (`patches/cosmic-idle/0001-…`) and rebuild the binary from Fedora's pinned source, as for `cosmic-greeter`. It adds a second idle timer with the same timeout that ignores inhibitors (`get_input_idle_notification`, which `cosmic-comp` 1.12 supports) and obeys it only while the session is locked; it turns the screen off one second after the fade should have ended, drawn or not; and it turns off outputs that appear while the screen is off, at most 5 times until the next input so a monitor that reconnects because it was turned off can't flash forever. "Locked" means that cosmic-greeter's own lock file (`$XDG_RUNTIME_DIR/cosmic-greeter-$XDG_SESSION_ID.lock`) exists. Unlocked behaviour, automatic suspend (inhibitors still hold it back) and a timeout of "Never" are unchanged.
+
+Not fixed here: `cosmic-comp` 1.12.0 can itself light a blanked output again when the display configuration changes, without telling anyone. That is fixed upstream after 1.12.0 (pop-os/cosmic-comp#3140) and arrives with the next COSMIC release; rebuilding the whole compositor for it is not worth the build time and risk.
+
+Considered and rejected: a systemd timer or script that runs a DPMS tool when locked (a second owner for screen power, which races with `cosmic-idle` and with input waking the screen); a shorter timeout while locked (pop-os/cosmic-idle#8; a new behaviour rather than a fix). Drop the patch when upstream handles the locked session itself.

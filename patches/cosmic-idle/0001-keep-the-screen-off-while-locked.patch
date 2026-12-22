@@ -1,0 +1,266 @@
+diff --git a/src/fade_black.rs b/src/fade_black.rs
+index aed3cbe..6995fe9 100644
+--- a/src/fade_black.rs
++++ b/src/fade_black.rs
+@@ -14,7 +14,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
+ 
+ use crate::{State, StateInner};
+ 
+-const FADE_TIME: Duration = Duration::from_secs(5);
++pub const FADE_TIME: Duration = Duration::from_secs(5);
+ 
+ #[derive(Debug)]
+ pub struct FadeBlackSurface {
+diff --git a/src/main.rs b/src/main.rs
+index d1d0f27..a0d8e6e 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -6,7 +6,7 @@ use cosmic_config::{CosmicConfigEntry, calloop::ConfigWatchSource};
+ use cosmic_idle_config::CosmicIdleConfig;
+ use cosmic_settings_config::shortcuts;
+ use futures_lite::stream::StreamExt;
+-use std::{process::Command, time::Duration};
++use std::{env, path::PathBuf, process::Command, time::Duration};
+ use upower_zbus::UPowerProxy;
+ use wayland_client::{
+     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
+@@ -26,12 +26,22 @@ use wayland_protocols_wlr::{
+ };
+ 
+ mod fade_black;
+-use fade_black::FadeBlackSurface;
++use fade_black::{FADE_TIME, FadeBlackSurface};
+ mod freedesktop_screensaver;
+ 
+ // Delay between screen off and locking
+ const LOCK_SCREEN_DELAY: Duration = Duration::from_millis(500);
+ 
++// Turn the screen off this long after a fade starts, even if the fade has not
++// finished. The compositor doesn't draw the fade surfaces while the session is
++// locked, so their frame callbacks may come late or never.
++const FADE_DEADLINE: Duration = FADE_TIME.saturating_add(Duration::from_secs(1));
++
++// Some monitors disconnect when they are turned off, and come back as a new
++// output that is on. Turn those off again, but not forever, in case turning the
++// output off is what makes it reconnect.
++const MAX_REBLANKS: u32 = 5;
++
+ #[derive(Debug)]
+ enum Event {
+     OnBattery(bool),
+@@ -53,6 +63,20 @@ impl IdleNotification {
+                 .get_idle_notification(time, &inner.seat, &inner.qh, ());
+         Self { notification, time }
+     }
++
++    // Like `new`, but only input counts as activity: idle inhibitors are ignored.
++    fn new_input(inner: &StateInner, time: u32) -> Option<Self> {
++        if inner.idle_notifier.version()
++            < ext_idle_notifier_v1::REQ_GET_INPUT_IDLE_NOTIFICATION_SINCE
++        {
++            return None;
++        }
++        let notification =
++            inner
++                .idle_notifier
++                .get_input_idle_notification(time, &inner.seat, &inner.qh, ());
++        Some(Self { notification, time })
++    }
+ }
+ 
+ impl Drop for IdleNotification {
+@@ -79,6 +103,14 @@ struct Output {
+     global_name: u32,
+ }
+ 
++#[derive(Debug)]
++enum Screen {
++    On,
++    // Fading to black; the timer turns the screen off if the fade stalls
++    Fading(calloop::RegistrationToken),
++    Off { reblanks: u32 },
++}
++
+ // Immutate references to globals, needed for calls
+ struct StateInner {
+     registry: wl_registry::WlRegistry,
+@@ -97,6 +129,14 @@ struct State {
+     outputs: Vec<Output>,
+     conf: CosmicIdleConfig,
+     screen_off_idle_notification: Option<IdleNotification>,
++    screen_off_idle: bool,
++    // Same time as `screen_off_idle_notification`, but ignores idle inhibitors.
++    // Only used while the session is locked.
++    input_idle_notification: Option<IdleNotification>,
++    input_idle: bool,
++    screen: Screen,
++    // cosmic-greeter keeps this file around for as long as the session is locked
++    lockfile: Option<PathBuf>,
+     suspend_idle_notification: Option<IdleNotification>,
+     on_battery: bool,
+     screensaver_inhibit: bool,
+@@ -104,6 +144,13 @@ struct State {
+     loop_handle: calloop::LoopHandle<'static, Self>,
+ }
+ 
++// Same path as `lockfile_opt()` in cosmic-greeter's `locker.rs`
++fn lockfile_opt() -> Option<PathBuf> {
++    let runtime_dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
++    let session_id = env::var("XDG_SESSION_ID").ok()?;
++    Some(runtime_dir.join(format!("cosmic-greeter-{session_id}.lock")))
++}
++
+ fn run_command(command: String) {
+     let mut child = match Command::new("/bin/sh").arg("-c").arg(&command).spawn() {
+         Ok(child) => child,
+@@ -132,6 +179,15 @@ impl State {
+             self.inner
+                 .output_power_manager
+                 .get_output_power(&output, &self.inner.qh, ());
++        if let Screen::Off { reblanks } = &mut self.screen {
++            if *reblanks < MAX_REBLANKS {
++                *reblanks += 1;
++                log::info!("output added while the screen is off, turning it off");
++                output_power.set_mode(zwlr_output_power_v1::Mode::Off);
++            } else {
++                log::warn!("output keeps reconnecting while the screen is off, leaving it on");
++            }
++        }
+         self.outputs.push(Output {
+             output,
+             output_power,
+@@ -140,19 +196,53 @@ impl State {
+         });
+     }
+ 
+-    fn update_screen_off_idle(&mut self, is_idle: bool) {
++    fn session_locked(&self) -> bool {
++        self.lockfile.as_ref().is_some_and(|path| path.exists())
++    }
++
++    // Turn the screen off or on, if the idle state calls for a change.
++    fn update_screen(&mut self) {
++        // An application can keep the screen on, but not once the session is locked
++        let is_idle = self.screen_off_idle || (self.input_idle && self.session_locked());
++        match (&self.screen, is_idle) {
++            (Screen::On, true) => self.start_fade(),
++            (Screen::Fading(_) | Screen::Off { .. }, false) => self.screen_on(),
++            _ => {}
++        }
++    }
++
++    fn start_fade(&mut self) {
+         for output in &mut self.outputs {
+-            if is_idle {
+-                output.fade_surface = Some(FadeBlackSurface::new(&self.inner, &output.output));
+-            } else {
+-                output.fade_surface = None;
+-                output.output_power.set_mode(zwlr_output_power_v1::Mode::On);
+-            }
++            output.fade_surface = Some(FadeBlackSurface::new(&self.inner, &output.output));
++        }
++        let timer = timer::Timer::from_duration(FADE_DEADLINE);
++        let token = self
++            .loop_handle
++            .insert_source(timer, |_, _, state| {
++                state.fade_done();
++                timer::TimeoutAction::Drop
++            })
++            .unwrap();
++        self.screen = Screen::Fading(token);
++    }
++
++    fn screen_on(&mut self) {
++        if let Screen::Fading(token) = std::mem::replace(&mut self.screen, Screen::On) {
++            self.loop_handle.remove(token);
++        }
++        for output in &mut self.outputs {
++            output.fade_surface = None;
++            output.output_power.set_mode(zwlr_output_power_v1::Mode::On);
+         }
+     }
+ 
+-    // Fade surfaces on all outputs have finished fading out
++    // Fade surfaces on all outputs have finished fading out, or took too long
+     fn fade_done(&mut self) {
++        if let Screen::Fading(token) =
++            std::mem::replace(&mut self.screen, Screen::Off { reblanks: 0 })
++        {
++            self.loop_handle.remove(token);
++        }
+         for output in &mut self.outputs {
+             output
+                 .output_power
+@@ -189,6 +279,14 @@ impl State {
+ 
+     // If screen off or suspend idle times have changed, recreate idle notifications.
+     fn recreate_notifications(&mut self) {
++        let input_idle_time = self.conf.screen_off_time;
++        if self.input_idle_notification.as_ref().map(|x| x.time) != input_idle_time {
++            self.input_idle_notification =
++                input_idle_time.and_then(|time| IdleNotification::new_input(&self.inner, time));
++            self.input_idle = false;
++            self.update_screen();
++        }
++
+         let screen_off_time = if self.screensaver_inhibit {
+             None
+         } else {
+@@ -199,7 +297,8 @@ impl State {
+             self.screen_off_idle_notification =
+                 screen_off_time.map(|time| IdleNotification::new(&self.inner, time));
+             // Initially not idle; server sends `resumed` only after `idled`
+-            self.update_screen_off_idle(false);
++            self.screen_off_idle = false;
++            self.update_screen();
+         }
+ 
+         let suspend_time = if self.screensaver_inhibit {
+@@ -244,7 +343,7 @@ fn main() {
+         .unwrap();
+ 
+     let idle_notifier = globals
+-        .bind::<ext_idle_notifier_v1::ExtIdleNotifierV1, _, _>(&qh, 1..=1, ())
++        .bind::<ext_idle_notifier_v1::ExtIdleNotifierV1, _, _>(&qh, 1..=2, ())
+         .unwrap();
+ 
+     let seat = globals
+@@ -298,6 +397,11 @@ fn main() {
+             qh,
+         },
+         screen_off_idle_notification: None,
++        screen_off_idle: false,
++        input_idle_notification: None,
++        input_idle: false,
++        screen: Screen::On,
++        lockfile: lockfile_opt(),
+         suspend_idle_notification: None,
+         outputs: Vec::new(),
+         conf,
+@@ -313,6 +417,8 @@ fn main() {
+             }
+         }
+     });
++    // The screen may have been left off, if this is not the first run in the session
++    state.screen_on();
+     state.recreate_notifications();
+ 
+     WaylandSource::new(connection, event_queue)
+@@ -409,7 +515,16 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for State {
+             .map(|x| &x.notification)
+             == Some(notification)
+         {
+-            state.update_screen_off_idle(is_idle);
++            state.screen_off_idle = is_idle;
++            state.update_screen();
++        } else if state
++            .input_idle_notification
++            .as_ref()
++            .map(|x| &x.notification)
++            == Some(notification)
++        {
++            state.input_idle = is_idle;
++            state.update_screen();
+         } else if state
+             .suspend_idle_notification
+             .as_ref()

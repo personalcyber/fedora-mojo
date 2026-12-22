@@ -105,6 +105,37 @@ RUN set -eu; \
     sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256; \
     sha256sum target/release/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter.sha256
 
+# Build-time-only stage that rebuilds cosmic-idle (turns the screen off when
+# idle, then locks) with patches/cosmic-idle/ applied: the stock 1.12.0 lets an
+# app that asked to keep the screen on (a playing video) keep it on, or turn it
+# back on, while the session is locked. See ADR 0011. Same approach as the
+# cosmic-greeter stage above: Fedora's exact SRPM, checksum-pinned, built
+# offline from its vendored crates. The test runs the new binary against a
+# mock compositor.
+FROM registry.fedoraproject.org/fedora:45 AS cosmic-idle-builder
+RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+      gcc libxkbcommon-devel wayland-devel python3 dbus-daemon glib2 && dnf clean all
+COPY patches/cosmic-idle/ /tmp/patches/
+COPY scripts/test-cosmic-idle.py /tmp/test-cosmic-idle.py
+RUN set -eu; \
+    cd /tmp; \
+    dnf download --source cosmic-idle-1.12.0-2.fc45; \
+    echo '9bcb281471f29bccc775db0afdbded8689e63a16c95e417a042cd7d32e57762f  cosmic-idle-1.12.0-2.fc45.src.rpm' | sha256sum -c -; \
+    mkdir extracted && cd extracted; \
+    rpm2cpio ../cosmic-idle-1.12.0-2.fc45.src.rpm | cpio -idm; \
+    mkdir src; \
+    tar xzf cosmic-idle-1.12.0.tar.gz -C src --strip-components=1; \
+    tar xzf vendor-1.12.0.tar.gz -C src; \
+    mkdir -p src/.cargo; \
+    cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
+    cd src; \
+    patch_count=0; \
+    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
+    [ "$patch_count" -eq 1 ] || { echo "Expected exactly 1 patch applied to cosmic-idle, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
+    cargo build --release --offline; \
+    python3 /tmp/test-cosmic-idle.py target/release/cosmic-idle; \
+    sha256sum target/release/cosmic-idle | cut -d' ' -f1 > /tmp/cosmic-idle.sha256
+
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
 LABEL org.opencontainers.image.title="fedora-mojo" \
@@ -181,6 +212,19 @@ RUN set -eu; \
     grep -q 'clearing typed password' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no lock-screen password-clearing marker — patches/cosmic-greeter/0001 did not actually land in this binary"; exit 1; }; \
     grep -q 'cosmic-greeter-fingerprint' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no fingerprint/PIN unlock marker — patches/cosmic-greeter/0002 did not actually land in this binary"; exit 1; }; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256 /tmp/cosmic-greeter-stock.sha256
+
+# Replace the stock cosmic-idle with our rebuild, so apps can't keep the screen
+# on while the session is locked (ADR 0011). The version check guards against a
+# silent downgrade, like the cosmic-greeter one above: when Fedora ships a newer
+# cosmic-idle, bump the builder pin, or drop the patch if it has the fix.
+RUN set -eu; \
+    stock_version="$(rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-idle)"; \
+    [ "$stock_version" = "1.12.0-2.fc45" ] || { echo "Base image ships cosmic-idle $stock_version, builder stage is pinned to 1.12.0-2.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }
+COPY --from=cosmic-idle-builder /tmp/extracted/src/target/release/cosmic-idle /usr/bin/cosmic-idle
+COPY --from=cosmic-idle-builder /tmp/cosmic-idle.sha256 /usr/share/fedora-mojo/cosmic-idle.sha256
+RUN set -eu; \
+    [ "$(sha256sum /usr/bin/cosmic-idle | cut -d' ' -f1)" = "$(cat /usr/share/fedora-mojo/cosmic-idle.sha256)" ] || { echo "cosmic-idle checksum mismatch after COPY"; exit 1; }; \
+    grep -q 'output added while the screen is off' /usr/bin/cosmic-idle || { echo "cosmic-idle binary has no patch marker — patches/cosmic-idle/0001 did not actually land in this binary"; exit 1; }
 
 # Fingerprint and PIN unlock for the lock screen only (issue #44, ADR 0007).
 # The patched lock screen (patches/cosmic-greeter/0002) asks PAM through two
@@ -370,9 +414,9 @@ COPY conf/modprobe.d/inteldspcfg.conf /etc/modprobe.d/inteldspcfg.conf
 # deliberately re-enabling it — the packages already installed stay put.
 RUN set -eu; \
     curl -fsSL -o /tmp/rpmfusion-free.rpm https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm; \
-    echo '761100efc44f57e16dadec1780582f725028e212593740e955dbc7d5b2de81bb  /tmp/rpmfusion-free.rpm' | sha256sum -c -; \
+    echo '6f7f61e77f94f52ff46cd4ecf95302ff4f4409433e8b309eed267249c9f5ab75  /tmp/rpmfusion-free.rpm' | sha256sum -c -; \
     curl -fsSL -o /tmp/rpmfusion-nonfree.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
-    echo '04582bbbb8edf54cc5340d807fb57ae44fea2e8c513b1928a9637b518817328e  /tmp/rpmfusion-nonfree.rpm' | sha256sum -c -; \
+    echo 'cb9f9b90d42d19f68aef72b2ebeb5a50899ec0f6ec03a5eb55c0778812a33cbe  /tmp/rpmfusion-nonfree.rpm' | sha256sum -c -; \
     dnf install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rm -f /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-before.txt; \
