@@ -1,3 +1,18 @@
+# TEMPORARY: RPM Fusion's release packages changed; check who signed them
+FROM registry.fedoraproject.org/fedora:45 AS rpmfusion-probe
+RUN set -eu; dnf install -y -q distribution-gpg-keys cpio; cd /tmp; \
+    for r in free nonfree; do \
+      echo "=== PROBE $r"; f=$r.rpm; \
+      curl -fsSL -w '%{url_effective}\n' -o $f https://mirrors.rpmfusion.org/$r/fedora/rpmfusion-$r-release-45.noarch.rpm; \
+      sha256sum $f; mkdir db-$r; \
+      ls -l /usr/share/distribution-gpg-keys/rpmfusion/*$r*45*; \
+      rpmkeys --dbpath /tmp/db-$r --import /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-$r-fedora-45 || true; \
+      rpmkeys --dbpath /tmp/db-$r --checksig -v $f || true; \
+      rpm -qp --qf '%{NEVRA} built %{BUILDTIME:date} on %{BUILDHOST}\n' $f; rpm -qp --changelog $f | head -12; echo "--- scripts"; rpm -qp --scripts $f; echo "--- files"; rpm -qpl $f; \
+      mkdir x-$r; (cd x-$r; rpm2cpio ../$f | cpio -idm --quiet; cat etc/yum.repos.d/*.repo | grep -E '^(\[|baseurl|metalink|mirrorlist|gpg|enabled)'; \
+        for k in $(find . -name '*GPG-KEY*45*' -type f); do sha256sum $k; done); \
+    done; sha256sum /usr/share/distribution-gpg-keys/rpmfusion/*45* || true; echo PROBE DONE; exit 1
+
 # Build-time-only stage for generating Firefox's policies.json from
 # policies.yaml via the Firefox Policy Generator (personalcyber/
 # firefox-policy-generator). PySide6 is a hard dependency of the package
