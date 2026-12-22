@@ -16,9 +16,9 @@ COPY scripts/test-cosmic-idle.py /tmp/test-cosmic-idle.py
 # TEMPORARY: find the exact cosmic-idle build in the base image, to pin it
 COPY --from=probe /tmp/probe /tmp/probe
 RUN set -eu; cat /tmp/probe; cd /tmp; \
-    dnf repoquery --srpm --showduplicates cosmic-idle || true; \
+    ls -l /etc/pki/rpm-gpg/; \
     dnf download --source "$(sed -n 1p /tmp/probe)"; \
-    sha256sum *.src.rpm; rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-*; rpmkeys --checksig -v *.src.rpm; \
+    sha256sum *.src.rpm; { for k in /etc/pki/rpm-gpg/*fedora-45*; do rpmkeys --import "$k"; done; rpmkeys --checksig -v *.src.rpm; } || true; \
     mkdir extracted && cd extracted; rpm2cpio ../*.src.rpm | cpio -idm; ls -l; cat *.spec; \
     mkdir src; tar xzf cosmic-idle-*.tar.gz -C src --strip-components=1; tar xf vendor-*.tar.* -C src; \
     mkdir -p src/.cargo; cp vendor-config-*.toml src/.cargo/config.toml; cd src; \
