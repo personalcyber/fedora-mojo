@@ -1,4 +1,8 @@
 # fedora-mojo ujust recipes
+#
+# bios, bios-info, logs-this-boot, logs-last-boot, check-local-overrides and
+# clean-system are adapted, with changes, from Bluefin
+# (https://github.com/ublue-os/bluefin), Apache-2.0.
 
 # Optional per-machine/fleet overrides and extra recipes; silently
 # skipped when the file doesn't exist.

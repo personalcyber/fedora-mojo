@@ -539,3 +539,31 @@ If you fork this for your own deployment:
 - [`docs/agents/`](docs/agents/) — conventions for AI coding agents
   working in this repo (issue tracker, triage labels, domain-doc
   layout).
+
+## License
+
+Copyright 2026 Fedora Mojo contributors.
+
+This repository's own work (the `Containerfile`, scripts, `justfile`,
+configuration, artwork and docs) is licensed under the
+[Apache License 2.0](LICENSE), with one exception:
+
+- **[`patches/`](patches/) is GPL-3.0-only.** Those files change
+  [cosmic-greeter](https://github.com/pop-os/cosmic-greeter) and
+  [cosmic-idle](https://github.com/pop-os/cosmic-idle), so they stay under
+  the upstream license ([`patches/LICENSE`](patches/LICENSE)).
+
+A few `ujust` recipes are adapted from
+[Bluefin](https://github.com/ublue-os/bluefin), which is also Apache-2.0;
+the top of the [`justfile`](justfile) lists them.
+
+**The built image is not covered by this repository's license.** It
+bundles software from Fedora, COSMIC, RPM Fusion (including nonfree
+packages), Flathub and
+[alsa-ucm-conf-cros](https://github.com/WeirdTreeThing/alsa-ucm-conf-cros),
+and each component keeps its own license. For an RPM package, run
+`rpm -q --qf '%{LICENSE}\n' <package>` on a machine running the image;
+license texts are under `/usr/share/licenses/`. The image's
+`cosmic-greeter`, `cosmic-greeter-daemon` and `cosmic-idle` binaries are
+rebuilt from the Fedora source packages pinned in the
+[`Containerfile`](Containerfile) plus the patches in this repository.

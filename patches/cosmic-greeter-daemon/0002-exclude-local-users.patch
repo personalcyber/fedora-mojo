@@ -1,3 +1,7 @@
+SPDX-License-Identifier: GPL-3.0-only
+Modifies cosmic-greeter (https://github.com/pop-os/cosmic-greeter), Copyright System76,
+and stays under its license, including any new files. See patches/LICENSE.
+
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
 index d978d3f..85d323c 100644
 --- a/daemon/src/main.rs
