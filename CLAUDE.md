@@ -22,3 +22,7 @@ Single-context layout: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/a
 ## Idle screen-off (cosmic-idle patch)
 
 `patches/cosmic-idle/*.patch` is applied to Fedora's pinned `cosmic-idle` source in its own `Containerfile` builder stage; see `docs/adr/0011-turn-the-screen-off-while-locked.md`. `scripts/test-cosmic-idle.py <binary>` tests a build against a mock Wayland compositor and needs no GPU or session.
+
+## CI build cache
+
+CI builds with `scripts/build-image`, which reuses the compiled `cosmic-greeter` and `cosmic-idle` from an earlier build while their `Containerfile` stages (`<name>-builder`, `<name>-built`) and the files those copy are unchanged; see `docs/adr/0013-reuse-compiled-cosmic-programs-in-ci.md`. In those stages use one-line `COPY` only, no `ADD` or `--mount`. A plain `podman build` still works and compiles everything.

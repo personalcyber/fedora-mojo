@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Build the image, reusing the compiled COSMIC programs of an earlier build when
+# nothing that goes into them has changed (ADR 0013).
+#
+# Usage: build-image <tag> [podman build options...]
+#        build-image --key cosmic-greeter|cosmic-idle   (print the cache key)
+#
+# Without BUILD_CACHE this is a plain `podman build`. With it:
+#   BUILD_CACHE        registry repository that holds the compiled programs
+#   BUILD_CACHE_SCOPE  "master" reads and writes the entries published images
+#                      use. Anything else (pull requests) can read those, but
+#                      writes "pr-" entries, which master never reads.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+components=(cosmic-greeter cosmic-idle)
+
+# The Containerfile's <name>-builder and <name>-built stages, without comments.
+stages() {
+  awk -v name="$1" '
+    /^FROM / { on = ($NF == name "-builder" || $NF == name "-built") }
+    on && !/^[[:space:]]*(#|$)/' Containerfile
+}
+
+# Changes whenever the stages or any file they copy from the repository change.
+cache_key() {
+  local text words files
+  text="$(stages "$1")"
+  [ "$(grep -c '^FROM ' <<< "$text")" = 2 ] || { echo "Can't find the $1 stages in Containerfile" >&2; return 1; }
+  # Only one-line COPY is understood; refuse what would be missed.
+  if grep -qE '^ADD |^COPY .*\\$|--mount=' <<< "$text"; then
+    echo "The $1 stages use ADD, --mount or a COPY over several lines, which build-image can't track" >&2
+    return 1
+  fi
+  files="$(
+    grep '^COPY ' <<< "$text" | grep -v -- '--from=' | while read -ra words; do
+      find "${words[@]:1:${#words[@]}-2}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+    done
+  )"
+  printf '%s\n' "$(uname -m)" "$text" "$files" | sha256sum | cut -c1-32
+}
+
+if [ "${1:-}" = --key ]; then
+  cache_key "${2:?Usage: build-image --key <name>}"
+  exit
+fi
+
+tag="${1:?Usage: build-image <tag> [podman build options...]}"
+shift
+args=()
+
+if [ -n "${BUILD_CACHE:-}" ]; then
+  prefix=pr-
+  [ "${BUILD_CACHE_SCOPE:-}" != master ] || prefix=
+  compile=() pids=()
+  declare -A keys
+  for name in "${components[@]}"; do keys[$name]="$(cache_key "$name")"; done
+
+  for name in "${components[@]}"; do
+    key="${keys[$name]}"
+    ref=
+    for candidate in "$BUILD_CACHE:$name-$key" "$BUILD_CACHE:$prefix$name-$key"; do
+      if podman pull --quiet "$candidate" > /dev/null; then ref="$candidate"; break; fi
+      [ -n "$prefix" ] || break
+    done
+    if [ -n "$ref" ]; then
+      echo "$name: unchanged, using $ref"
+    else
+      ref="$BUILD_CACHE:$prefix$name-$key"
+      echo "$name: not built before, compiling it"
+      compile+=("$name" "$ref")
+    fi
+    arg="${name^^}"
+    args+=(--build-arg "${arg//-/_}_BUILT=$ref")
+  done
+
+  # Compile side by side, and save each result at once, so that a failure later
+  # in the build doesn't throw it away. Not being able to save it (a pull request
+  # from a fork has no write access) only costs time.
+  for ((i = 0; i < ${#compile[@]}; i += 2)); do
+    name="${compile[i]}" ref="${compile[i + 1]}"
+    {
+      podman build --target "$name-built" -t "$ref" -f Containerfile . &&
+        { podman push --quiet "$ref" || echo "::warning::Could not save the compiled $name for later builds"; }
+    } 2>&1 | sed -u "s/^/[$name] /" &
+    pids+=("$!")
+  done
+  failed=0
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  [ "$failed" = 0 ] || { echo "Compiling failed, see above" >&2; exit 1; }
+fi
+
+# --jobs: stages that don't depend on each other run at the same time.
+exec podman build --jobs 4 "${args[@]}" "$@" -t "$tag" -f Containerfile .

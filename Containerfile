@@ -1,3 +1,17 @@
+# Where the final stage takes the two rebuilt COSMIC programs from: by default
+# the stages below that compile them. CI (scripts/build-image) points these at an
+# image holding the result of an earlier build of exactly the same stage, so that
+# the ~12 minutes of Rust compiling only happen when a patch, a pin or the stage
+# itself changes (ADR 0013).
+ARG COSMIC_GREETER_BUILT=cosmic-greeter-built
+ARG COSMIC_IDLE_BUILT=cosmic-idle-built
+
+# For every dnf run: give up on a mirror that stays under 250 kB/s for 20 seconds
+# and carry on from another one. dnf's own limit is 1 kB/s, and one slow mirror
+# has added 13 minutes to a build. Passed as options, so the image's own dnf
+# configuration stays Fedora's.
+ARG DNF_OPTS="--setopt=minrate=250k --setopt=timeout=20"
+
 # Build-time-only stage for generating Firefox's policies.json from
 # policies.yaml via the Firefox Policy Generator (personalcyber/
 # firefox-policy-generator). PySide6 is a hard dependency of the package
@@ -75,14 +89,15 @@ RUN python3 -m ffpolicy generate --offline /tmp/policies.yaml -o /tmp/raw-polici
 # bundled `vendor/` tree instead of the network — this build has no
 # guaranteed network access inside the cargo step itself.
 FROM registry.fedoraproject.org/fedora:45 AS cosmic-greeter-builder
-RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+ARG DNF_OPTS
+RUN dnf $DNF_OPTS install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
       gcc gcc-c++ systemd-devel dbus-devel libinput-devel \
       clang-devel pam-devel libxkbcommon-devel libdav1d-devel wayland-devel && dnf clean all
 COPY patches/cosmic-greeter-daemon/ /tmp/patches/
 COPY patches/cosmic-greeter/ /tmp/patches-frontend/
 RUN set -eu; \
     cd /tmp; \
-    dnf download --source cosmic-greeter-1.12.0-1.fc45; \
+    dnf $DNF_OPTS download --source cosmic-greeter-1.12.0-1.fc45; \
     echo '24ee4635f1749348128b02d9670ab021e1868a1a00b0fa22ba9c73e45c1c1ba6  cosmic-greeter-1.12.0-1.fc45.src.rpm' | sha256sum -c -; \
     mkdir extracted && cd extracted; \
     rpm2cpio ../cosmic-greeter-1.12.0-1.fc45.src.rpm | cpio -idm; \
@@ -94,16 +109,20 @@ RUN set -eu; \
     cd src; \
     patch_count=0; \
     for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
-    echo "$patch_count" > /tmp/cosmic-greeter-daemon-patch-count.txt; \
+    mkdir -p /out; \
+    echo "$patch_count" > /out/cosmic-greeter-daemon-patch-count.txt; \
     frontend_patch_count=0; \
     for p in /tmp/patches-frontend/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; frontend_patch_count=$((frontend_patch_count + 1)); done; \
-    echo "$frontend_patch_count" > /tmp/cosmic-greeter-patch-count.txt; \
+    echo "$frontend_patch_count" > /out/cosmic-greeter-patch-count.txt; \
     export VERGEN_GIT_SHA=d01786a53f82e1f1ad1fa9ca1634f0a4906fd84c VERGEN_GIT_COMMIT_DATE=2026-11-24; \
-    cargo test --release --offline -p cosmic-greeter-daemon; \
-    cargo test --release --offline -p cosmic-greeter --lib; \
+    cargo test --release --offline -p cosmic-greeter-daemon -p cosmic-greeter --lib --bin cosmic-greeter-daemon; \
     cargo build --release --offline -p cosmic-greeter-daemon -p cosmic-greeter; \
-    sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256; \
-    sha256sum target/release/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter.sha256
+    cp target/release/cosmic-greeter-daemon target/release/cosmic-greeter /out/; \
+    sha256sum /out/cosmic-greeter-daemon | cut -d' ' -f1 > /out/cosmic-greeter-daemon.sha256; \
+    sha256sum /out/cosmic-greeter | cut -d' ' -f1 > /out/cosmic-greeter.sha256
+# Only the results, so there is little to store and fetch.
+FROM scratch AS cosmic-greeter-built
+COPY --from=cosmic-greeter-builder /out/ /
 
 # Build-time-only stage that rebuilds cosmic-idle (turns the screen off when
 # idle, then locks) with patches/cosmic-idle/ applied: the stock 1.12.0 lets an
@@ -113,13 +132,14 @@ RUN set -eu; \
 # offline from its vendored crates. The test runs the new binary against a
 # mock compositor.
 FROM registry.fedoraproject.org/fedora:45 AS cosmic-idle-builder
-RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+ARG DNF_OPTS
+RUN dnf $DNF_OPTS install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
       gcc libxkbcommon-devel wayland-devel python3 dbus-daemon glib2 && dnf clean all
 COPY patches/cosmic-idle/ /tmp/patches/
 COPY scripts/test-cosmic-idle.py /tmp/test-cosmic-idle.py
 RUN set -eu; \
     cd /tmp; \
-    dnf download --source cosmic-idle-1.12.0-2.fc45; \
+    dnf $DNF_OPTS download --source cosmic-idle-1.12.0-2.fc45; \
     echo '9bcb281471f29bccc775db0afdbded8689e63a16c95e417a042cd7d32e57762f  cosmic-idle-1.12.0-2.fc45.src.rpm' | sha256sum -c -; \
     mkdir extracted && cd extracted; \
     rpm2cpio ../cosmic-idle-1.12.0-2.fc45.src.rpm | cpio -idm; \
@@ -134,14 +154,27 @@ RUN set -eu; \
     [ "$patch_count" -eq 1 ] || { echo "Expected exactly 1 patch applied to cosmic-idle, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
     cargo build --release --offline; \
     python3 /tmp/test-cosmic-idle.py target/release/cosmic-idle; \
-    sha256sum target/release/cosmic-idle | cut -d' ' -f1 > /tmp/cosmic-idle.sha256
+    mkdir -p /out; \
+    cp target/release/cosmic-idle /out/; \
+    sha256sum /out/cosmic-idle | cut -d' ' -f1 > /out/cosmic-idle.sha256
+FROM scratch AS cosmic-idle-built
+COPY --from=cosmic-idle-builder /out/ /
+
+FROM ${COSMIC_GREETER_BUILT} AS cosmic-greeter
+FROM ${COSMIC_IDLE_BUILT} AS cosmic-idle
 
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
 LABEL org.opencontainers.image.title="fedora-mojo" \
       org.opencontainers.image.description="Custom Fedora Atomic build with FreeIPA"
 
-RUN dnf install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ && dnf clean all
+ARG DNF_OPTS
+# Everything from Fedora's own repositories, in one transaction: each further
+# `dnf install` downloads the 75 MB of repository metadata again. The last two
+# lines are for the fingerprint, laptop power and tablet mode sections below.
+RUN dnf $DNF_OPTS install -y just dmidecode tpm2-tss cryptsetup freeipa-client git alsa-sof-firmware alsa-ucm tailscale julietaula-montserrat-fonts plymouth-plugin-script libatomic make gcc gcc-c++ \
+      fprintd fprintd-pam powertop thermald \
+      cosmic-osk cosmic-randr iio-sensor-proxy libinput-utils && dnf clean all
 
 # Replace the stock cosmic-greeter-daemon with our rebuild (FreeIPA listing +
 # local-user exclusion patch, see docs/superpowers/plans/2026-11-30-cosmic-greeter-daemon-findings.md,
@@ -175,12 +208,12 @@ RUN set -eu; \
     test -s /tmp/cosmic-greeter-daemon-stock.sha256; \
     sha256sum /usr/bin/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter-stock.sha256; \
     test -s /tmp/cosmic-greeter-stock.sha256
-COPY --from=cosmic-greeter-builder /tmp/extracted/src/target/release/cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
-COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
-COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
-COPY --from=cosmic-greeter-builder /tmp/extracted/src/target/release/cosmic-greeter /usr/bin/cosmic-greeter
-COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter.sha256 /usr/share/fedora-mojo/cosmic-greeter.sha256
-COPY --from=cosmic-greeter-builder /tmp/cosmic-greeter-patch-count.txt /tmp/cosmic-greeter-patch-count.txt
+COPY --from=cosmic-greeter /cosmic-greeter-daemon /usr/bin/cosmic-greeter-daemon
+COPY --from=cosmic-greeter /cosmic-greeter-daemon.sha256 /usr/share/fedora-mojo/cosmic-greeter-daemon.sha256
+COPY --from=cosmic-greeter /cosmic-greeter-daemon-patch-count.txt /tmp/cosmic-greeter-daemon-patch-count.txt
+COPY --from=cosmic-greeter /cosmic-greeter /usr/bin/cosmic-greeter
+COPY --from=cosmic-greeter /cosmic-greeter.sha256 /usr/share/fedora-mojo/cosmic-greeter.sha256
+COPY --from=cosmic-greeter /cosmic-greeter-patch-count.txt /tmp/cosmic-greeter-patch-count.txt
 RUN set -eu; \
     patch_count="$(cat /tmp/cosmic-greeter-daemon-patch-count.txt)"; \
     [ "$patch_count" -eq 4 ] || { echo "Expected exactly 4 patches applied to cosmic-greeter-daemon, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
@@ -211,6 +244,10 @@ RUN set -eu; \
     [ "$actual_fe" != "$stock_fe" ] || { echo "cosmic-greeter binary is identical to the stock one — rebuild/COPY did not actually replace it"; exit 1; }; \
     grep -q 'clearing typed password' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no lock-screen password-clearing marker — patches/cosmic-greeter/0001 did not actually land in this binary"; exit 1; }; \
     grep -q 'cosmic-greeter-fingerprint' /usr/bin/cosmic-greeter || { echo "cosmic-greeter binary has no fingerprint/PIN unlock marker — patches/cosmic-greeter/0002 did not actually land in this binary"; exit 1; }; \
+    for b in cosmic-greeter-daemon cosmic-greeter; do \
+      libs="$(ldd "/usr/bin/$b")"; \
+      ! grep 'not found' <<< "$libs" || { echo "$b needs a library this image doesn't have"; exit 1; }; \
+    done; \
     rm -f /tmp/cosmic-greeter-stock-version.txt /tmp/cosmic-greeter-daemon-stock.sha256 /tmp/cosmic-greeter-stock.sha256
 
 # Replace the stock cosmic-idle with our rebuild, so apps can't keep the screen
@@ -220,10 +257,12 @@ RUN set -eu; \
 RUN set -eu; \
     stock_version="$(rpm -q --qf '%{VERSION}-%{RELEASE}' cosmic-idle)"; \
     [ "$stock_version" = "1.12.0-2.fc45" ] || { echo "Base image ships cosmic-idle $stock_version, builder stage is pinned to 1.12.0-2.fc45 — bump both pins together before overwriting, to avoid a silent downgrade."; exit 1; }
-COPY --from=cosmic-idle-builder /tmp/extracted/src/target/release/cosmic-idle /usr/bin/cosmic-idle
-COPY --from=cosmic-idle-builder /tmp/cosmic-idle.sha256 /usr/share/fedora-mojo/cosmic-idle.sha256
+COPY --from=cosmic-idle /cosmic-idle /usr/bin/cosmic-idle
+COPY --from=cosmic-idle /cosmic-idle.sha256 /usr/share/fedora-mojo/cosmic-idle.sha256
 RUN set -eu; \
     [ "$(sha256sum /usr/bin/cosmic-idle | cut -d' ' -f1)" = "$(cat /usr/share/fedora-mojo/cosmic-idle.sha256)" ] || { echo "cosmic-idle checksum mismatch after COPY"; exit 1; }; \
+    libs="$(ldd /usr/bin/cosmic-idle)"; \
+    ! grep 'not found' <<< "$libs" || { echo "cosmic-idle needs a library this image doesn't have"; exit 1; }; \
     grep -q 'output added while the screen is off' /usr/bin/cosmic-idle || { echo "cosmic-idle binary has no patch marker — patches/cosmic-idle/0001 did not actually land in this binary"; exit 1; }
 
 # Fingerprint and PIN unlock for the lock screen only (issue #44, ADR 0007).
@@ -239,8 +278,6 @@ RUN set -eu; \
 COPY conf/pam.d/cosmic-greeter-unlock conf/pam.d/cosmic-greeter-fingerprint /etc/pam.d/
 COPY scripts/pin-auth /usr/libexec/fedora-mojo/pin-auth
 RUN set -eu; \
-    dnf install -y fprintd fprintd-pam; \
-    dnf clean all; \
     chmod 0644 /etc/pam.d/cosmic-greeter-unlock /etc/pam.d/cosmic-greeter-fingerprint; \
     chmod 0755 /usr/libexec/fedora-mojo/pin-auth; \
     test -f /usr/lib64/security/pam_fprintd.so; \
@@ -298,9 +335,7 @@ COPY scripts/charge-limit /usr/libexec/fedora-mojo/charge-limit
 COPY conf/systemd/system/fedora-mojo-charge-limit.service /usr/lib/systemd/system/fedora-mojo-charge-limit.service
 COPY conf/systemd/system-sleep/fedora-mojo-charge-limit /usr/lib/systemd/system-sleep/fedora-mojo-charge-limit
 RUN set -eu; \
-    dnf install -y powertop thermald; \
-    dnf clean all; \
-    rpm -q tuned tuned-ppd upower; \
+    rpm -q powertop thermald tuned tuned-ppd upower; \
     for p in power-profiles-daemon tlp auto-cpufreq; do \
       if rpm -q "$p" > /dev/null 2>&1; then echo "$p is installed but conflicts with tuned-ppd"; exit 1; fi; \
     done; \
@@ -332,8 +367,6 @@ COPY conf/systemd/user/fedora-mojo-tablet-mode.path conf/systemd/user/fedora-moj
 COPY conf/udev/rules.d/80-fedora-mojo-tablet-mode.rules /usr/lib/udev/rules.d/80-fedora-mojo-tablet-mode.rules
 COPY conf/libinput/tablet-mode-off.quirks /usr/share/fedora-mojo/tablet-mode-off.quirks
 RUN set -eu; \
-    dnf install -y cosmic-osk cosmic-randr iio-sensor-proxy libinput-utils; \
-    dnf clean all; \
     for b in cosmic-osk cosmic-randr monitor-sensor libinput; do command -v "$b" > /dev/null || { echo "$b missing"; exit 1; }; done; \
     chmod 0755 /usr/libexec/fedora-mojo/tablet-mode; \
     chmod 0644 /usr/lib/systemd/system/fedora-mojo-tablet-mode.service /usr/lib/systemd/user/fedora-mojo-tablet-mode.path \
@@ -417,10 +450,10 @@ RUN set -eu; \
     echo '6f7f61e77f94f52ff46cd4ecf95302ff4f4409433e8b309eed267249c9f5ab75  /tmp/rpmfusion-free.rpm' | sha256sum -c -; \
     curl -fsSL -o /tmp/rpmfusion-nonfree.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
     echo 'cb9f9b90d42d19f68aef72b2ebeb5a50899ec0f6ec03a5eb55c0778812a33cbe  /tmp/rpmfusion-nonfree.rpm' | sha256sum -c -; \
-    dnf install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
+    dnf $DNF_OPTS install -y /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rm -f /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm; \
     rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-before.txt; \
-    dnf install -y ffmpeg intel-media-driver libva-intel-driver --allowerasing; \
+    dnf $DNF_OPTS install -y ffmpeg intel-media-driver libva-intel-driver --allowerasing; \
     rpm -qa --qf '%{NAME}\n' | sort > /tmp/pkgs-after.txt; \
     removed="$(comm -23 /tmp/pkgs-before.txt /tmp/pkgs-after.txt)"; \
     rm -f /tmp/pkgs-before.txt /tmp/pkgs-after.txt; \

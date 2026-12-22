@@ -349,6 +349,10 @@ podman build -t fedora-mojo:local -f Containerfile .
 ./scripts/validate-image.sh fedora-mojo:local
 ```
 
+CI builds with [`scripts/build-image`](scripts/build-image), which skips
+compiling the patched COSMIC programs when nothing that goes into them has
+changed. See [ADR 0013](docs/adr/0013-reuse-compiled-cosmic-programs-in-ci.md).
+
 ### 2. Build an installable ISO (optional)
 
 `bootc install` (next section) needs *some* already-running Linux with
