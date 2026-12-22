@@ -1,3 +1,7 @@
+SPDX-License-Identifier: GPL-3.0-only
+Modifies cosmic-idle (https://github.com/pop-os/cosmic-idle), Copyright System76,
+and stays under its license, including any new files. See patches/LICENSE.
+
 diff --git a/src/fade_black.rs b/src/fade_black.rs
 index aed3cbe..6995fe9 100644
 --- a/src/fade_black.rs
