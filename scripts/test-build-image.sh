@@ -56,6 +56,7 @@ expect "without a cache it is one plain build" eval '[ "$RC" = 0 ] && [ "$(wc -l
 build pr
 expect "a pull request compiles what isn't cached" eval '[ "$RC" = 0 ] && called "--target cosmic-greeter-built" && called "--target cosmic-idle-built"'
 expect "a pull request only writes pr- entries" eval 'called "^push .*:pr-cosmic-greeter-$g$" && called "^push .*:pr-cosmic-idle-$i$" && not_called "^push .*cache:cosmic"'
+expect "the base image is fetched while compiling" called "^pull --quiet quay.io/fedora-ostree-desktops/cosmic-atomic:[0-9]+$"
 expect "the image is built from the compiled programs" \
   called "^build --jobs 4 --build-arg COSMIC_GREETER_BUILT=reg/cache:pr-cosmic-greeter-$g --build-arg COSMIC_IDLE_BUILT=reg/cache:pr-cosmic-idle-$i -t img:ci"
 

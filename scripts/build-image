@@ -85,9 +85,16 @@ if [ -n "${BUILD_CACHE:-}" ]; then
     } 2>&1 | sed -u "s/^/[$name] /" &
     pids+=("$!")
   done
+  # Meanwhile, fetch the base image that the final stage needs next. If this
+  # fails, the build below fetches it.
+  if [ "${#compile[@]}" -gt 0 ]; then
+    podman pull --quiet "$(awk '/^FROM / { image = $2 } END { print image }' Containerfile)" > /dev/null &
+    pull=$!
+  fi
   failed=0
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   [ "$failed" = 0 ] || { echo "Compiling failed, see above" >&2; exit 1; }
+  [ -z "${pull:-}" ] || wait "$pull" || true
 fi
 
 # --jobs: stages that don't depend on each other run at the same time.

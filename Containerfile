@@ -119,8 +119,10 @@ RUN set -eu; \
     cargo build --release --offline -p cosmic-greeter-daemon -p cosmic-greeter; \
     cp target/release/cosmic-greeter-daemon target/release/cosmic-greeter /out/; \
     sha256sum /out/cosmic-greeter-daemon | cut -d' ' -f1 > /out/cosmic-greeter-daemon.sha256; \
-    sha256sum /out/cosmic-greeter | cut -d' ' -f1 > /out/cosmic-greeter.sha256
-# Only the results, so there is little to store and fetch.
+    sha256sum /out/cosmic-greeter | cut -d' ' -f1 > /out/cosmic-greeter.sha256; \
+    rm -rf /tmp/extracted
+# Only the results, so there is little to store and fetch. (The build tree is
+# deleted above because podman takes a minute to store it as a layer.)
 FROM scratch AS cosmic-greeter-built
 COPY --from=cosmic-greeter-builder /out/ /
 
@@ -156,7 +158,8 @@ RUN set -eu; \
     python3 /tmp/test-cosmic-idle.py target/release/cosmic-idle; \
     mkdir -p /out; \
     cp target/release/cosmic-idle /out/; \
-    sha256sum /out/cosmic-idle | cut -d' ' -f1 > /out/cosmic-idle.sha256
+    sha256sum /out/cosmic-idle | cut -d' ' -f1 > /out/cosmic-idle.sha256; \
+    rm -rf /tmp/extracted
 FROM scratch AS cosmic-idle-built
 COPY --from=cosmic-idle-builder /out/ /
 
