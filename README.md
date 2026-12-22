@@ -197,6 +197,15 @@ the same D-Bus interface as power-profiles-daemon (`powerprofilesctl`
 or COSMIC's power settings). Bluetooth is off by default:
 `sudo systemctl enable --now bluetooth` when you need it.
 
+### Screen off when idle
+
+COSMIC turns the screen off and then locks after the time set in Settings >
+Power (15 minutes unless you change it). An app that is playing a video can
+keep the screen on, but only while the session is unlocked: once it is locked,
+the screen goes off after that same time whatever is running. The stock
+`cosmic-idle` lets the app win even on the lock screen, so the image ships a
+patched one (see [ADR 0011](docs/adr/0011-turn-the-screen-off-while-locked.md)).
+
 ### Laptop power tools
 
 Each power setting has exactly one owner, so the tools never fight

@@ -78,6 +78,11 @@ check "cosmic-greeter is the fedora-mojo rebuild, not the stock binary" \
 check "cosmic-greeter binary contains the lock-screen password-clearing marker" \
   "grep -q 'clearing typed password' /usr/bin/cosmic-greeter"
 
+# cosmic-idle is rebuilt with patches/cosmic-idle/ (ADR 0011); the marker is a
+# log string that only the patched binary contains.
+check "cosmic-idle is the fedora-mojo rebuild, with the locked-screen patch" \
+  "[ \"\$(sha256sum /usr/bin/cosmic-idle | cut -d' ' -f1)\" = \"\$(cat /usr/share/fedora-mojo/cosmic-idle.sha256)\" ] && grep -q 'output added while the screen is off' /usr/bin/cosmic-idle"
+
 # sssd-dbus provides org.freedesktop.sssd.infopipe, which the FreeIPA listing
 # feature calls at runtime. It isn't a direct dependency of anything this
 # image installs explicitly — it only arrives transitively via

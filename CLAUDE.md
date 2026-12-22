@@ -18,3 +18,7 @@ Single-context layout: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/a
 
 - There is no Rust toolchain on the dev machine. To test a patch change, reproduce the builder stage in a throwaway `fedora:45` podman container (download the pinned SRPM, apply the patches with `--fuzz=0`, `cargo test --release --offline -p cosmic-greeter-daemon`), then regenerate the patch from the edited tree.
 - zbus runs D-Bus method handlers outside any tokio runtime. Don't call `tokio::time::*` (or anything needing a reactor) directly from `get_user_data`; it panics and the greeter exits. Run it on its own thread with a private runtime, and test it from a non-tokio executor (`#[tokio::test]` hides this bug).
+
+## Idle screen-off (cosmic-idle patch)
+
+`patches/cosmic-idle/*.patch` is applied to Fedora's pinned `cosmic-idle` source in its own `Containerfile` builder stage; see `docs/adr/0011-turn-the-screen-off-while-locked.md`. `scripts/test-cosmic-idle.py <binary>` tests a build against a mock Wayland compositor and needs no GPU or session.
