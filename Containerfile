@@ -1,3 +1,31 @@
+FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45 AS probe
+RUN rpm -q --qf '%{VERSION}-%{RELEASE}\n' cosmic-idle | sed 's/^/cosmic-idle-/' > /tmp/probe; rpm -q --qf '%{SOURCERPM}\n' cosmic-idle >> /tmp/probe
+
+# Build-time-only stage that rebuilds cosmic-idle (turns the screen off when
+# idle, then locks) with patches/cosmic-idle/ applied: the stock 1.12.0 lets an
+# app that asked to keep the screen on (a playing video) keep it on, or turn it
+# back on, while the session is locked. See ADR 0011. Same approach as the
+# cosmic-greeter stage above: Fedora's exact SRPM, checksum-pinned, built
+# offline from its vendored crates. The test runs the new binary against a
+# mock compositor.
+FROM registry.fedoraproject.org/fedora:45 AS cosmic-idle-builder
+RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
+      gcc libxkbcommon-devel wayland-devel python3 dbus-daemon glib2 && dnf clean all
+COPY patches/cosmic-idle/ /tmp/patches/
+COPY scripts/test-cosmic-idle.py /tmp/test-cosmic-idle.py
+# TEMPORARY: find the exact cosmic-idle build in the base image, to pin it
+COPY --from=probe /tmp/probe /tmp/probe
+RUN set -eu; cat /tmp/probe; cd /tmp; \
+    dnf repoquery --srpm --showduplicates cosmic-idle || true; \
+    dnf download --source "$(sed -n 1p /tmp/probe)"; \
+    sha256sum *.src.rpm; rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-*; rpmkeys --checksig -v *.src.rpm; \
+    mkdir extracted && cd extracted; rpm2cpio ../*.src.rpm | cpio -idm; ls -l; cat *.spec; \
+    mkdir src; tar xzf cosmic-idle-*.tar.gz -C src --strip-components=1; tar xf vendor-*.tar.* -C src; \
+    mkdir -p src/.cargo; cp vendor-config-*.toml src/.cargo/config.toml; cd src; \
+    for p in /tmp/patches/*.patch; do patch -p1 --fuzz=0 < "$p"; done; \
+    cargo build --release --offline; python3 /tmp/test-cosmic-idle.py target/release/cosmic-idle; \
+    echo DIAGNOSTIC RUN DONE; exit 1
+
 # Build-time-only stage for generating Firefox's policies.json from
 # policies.yaml via the Firefox Policy Generator (personalcyber/
 # firefox-policy-generator). PySide6 is a hard dependency of the package
@@ -104,38 +132,6 @@ RUN set -eu; \
     cargo build --release --offline -p cosmic-greeter-daemon -p cosmic-greeter; \
     sha256sum target/release/cosmic-greeter-daemon | cut -d' ' -f1 > /tmp/cosmic-greeter-daemon.sha256; \
     sha256sum target/release/cosmic-greeter | cut -d' ' -f1 > /tmp/cosmic-greeter.sha256
-
-# Build-time-only stage that rebuilds cosmic-idle (turns the screen off when
-# idle, then locks) with patches/cosmic-idle/ applied: the stock 1.12.0 lets an
-# app that asked to keep the screen on (a playing video) keep it on, or turn it
-# back on, while the session is locked. See ADR 0011. Same approach as the
-# cosmic-greeter stage above: Fedora's exact SRPM, checksum-pinned, built
-# offline from its vendored crates. The test runs the new binary against a
-# mock compositor.
-FROM registry.fedoraproject.org/fedora:45 AS cosmic-idle-builder
-RUN dnf install -y dnf-plugins-core rpmdevtools cargo rust pkgconf-pkg-config \
-      gcc libxkbcommon-devel wayland-devel python3 dbus-daemon glib2 && dnf clean all
-COPY patches/cosmic-idle/ /tmp/patches/
-COPY scripts/test-cosmic-idle.py /tmp/test-cosmic-idle.py
-RUN set -eu; \
-    cd /tmp; \
-    dnf download --source cosmic-idle-1.12.0-1.fc45; \
-    sha256sum cosmic-idle-*.src.rpm; rpm -qpl cosmic-idle-*.src.rpm; rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-*; rpmkeys --checksig -v cosmic-idle-*.src.rpm; \
-    echo 'PIN_ME  cosmic-idle-1.12.0-1.fc45.src.rpm' | sha256sum -c -; \
-    mkdir extracted && cd extracted; \
-    rpm2cpio ../cosmic-idle-1.12.0-1.fc45.src.rpm | cpio -idm; \
-    mkdir src; \
-    tar xzf cosmic-idle-1.12.0.tar.gz -C src --strip-components=1; \
-    tar xzf vendor-1.12.0.tar.gz -C src; \
-    mkdir -p src/.cargo; \
-    cp vendor-config-1.12.0.toml src/.cargo/config.toml; \
-    cd src; \
-    patch_count=0; \
-    for p in /tmp/patches/*.patch; do [ -e "$p" ] || continue; patch -p1 --no-backup-if-mismatch --fuzz=0 < "$p"; patch_count=$((patch_count + 1)); done; \
-    [ "$patch_count" -eq 1 ] || { echo "Expected exactly 1 patch applied to cosmic-idle, got $patch_count — a patch is missing or an extra one was added without updating this check."; exit 1; }; \
-    cargo build --release --offline; \
-    python3 /tmp/test-cosmic-idle.py target/release/cosmic-idle; \
-    sha256sum target/release/cosmic-idle | cut -d' ' -f1 > /tmp/cosmic-idle.sha256
 
 FROM quay.io/fedora-ostree-desktops/cosmic-atomic:45
 
