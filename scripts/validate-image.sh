@@ -398,6 +398,13 @@ check_script "cosmic-greeter-unlock accepts the PIN or the password, and locks t
 check_recipe_syntax "fingerprint"
 check_recipe_syntax "pin"
 
+# Release number (ADR 0012): the label bootc shows and os-release must agree.
+version_label="$(podman image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")"
+check "image version '$version_label' is the same in the image label and os-release" \
+  "[[ '$version_label' =~ ^[0-9]+\.([0-9]{8}\.[0-9]+|0\.dev)\$ ]] && . /etc/os-release && \
+   [ \"\$IMAGE_ID\" = fedora-mojo ] && [ \"\$IMAGE_VERSION\" = '$version_label' ] && \
+   [[ \"\$PRETTY_NAME\" == *'$version_label'* ]] && [[ \"\$VERSION_ID\" == '${version_label%%.*}' ]]"
+
 check "bootc default root filesystem set (needed by bootc-image-builder)" \
   "grep -qx 'type = \"xfs\"' /usr/lib/bootc/install/00-fedora-mojo.toml"
 

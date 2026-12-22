@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Print the version of the image this GitHub Actions run publishes:
+# <Fedora release>.<YYYYMMDD>.<N>, e.g. 45.20261222.0 (ADR 0012).
+#
+# The date is the UTC day the run was created and N is how many pushes to
+# master started a run earlier that day. Both are fixed once the run exists, so
+# builds running side by side can't pick the same version, and re-running a
+# build keeps its version. A failed build leaves a gap.
+#
+# Needs gh, jq, GH_TOKEN with actions:read, and Actions' own GITHUB_* variables.
+set -euo pipefail
+
+containerfile="${1:-Containerfile}"
+
+fedora="$(sed -nE 's|^FROM quay\.io/fedora-ostree-desktops/[a-z-]+:([0-9]+)$|\1|p' "$containerfile")"
+[[ "$fedora" =~ ^[0-9]+$ ]] || { echo "Can't read the Fedora release from $containerfile" >&2; exit 1; }
+
+run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
+number="$(jq -r .run_number <<< "$run")"
+day="$(jq -r '.created_at[:10]' <<< "$run")"
+
+# The run list can lag, so wait until it shows this run before counting.
+for _ in 1 2 3 4 5; do
+  list="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=master&event=push&created=$day&per_page=100")"
+  if jq -e --argjson n "$number" 'any(.workflow_runs[]; .run_number == $n)' <<< "$list" > /dev/null; then
+    earlier="$(jq --argjson n "$number" '[.workflow_runs[] | select(.run_number < $n)] | length' <<< "$list")"
+    echo "$fedora.${day//-/}.$earlier"
+    exit 0
+  fi
+  sleep "${RELEASE_VERSION_RETRY_DELAY:-10}"
+done
+echo "GitHub doesn't list run $number among the pushes to master on $day" >&2
+exit 1
