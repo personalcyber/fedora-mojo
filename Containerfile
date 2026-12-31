@@ -493,7 +493,14 @@ RUN systemctl enable fedora-mojo-flatpak-remotes.service
 # latest, which silently undid the earlier runtime pin and failed the
 # show-commit check below once Flathub published a newer GNOME 50 runtime.
 #
-# Installing them also transitively pulls in GL/VAAPI/codec runtime
+# The runtime is installed by name and the apps with --no-deps, because the
+# install fetches each app's newest release before it is pinned. When that
+# release has moved to a newer runtime (Flatseal to GNOME 51), the newer
+# runtime would be installed too and stay behind, failing the closed-set check.
+# Installing a runtime by name also makes flatpak keep it forever; `flatpak pin
+# --remove` undoes that, so machines can clean it up once no app needs it.
+#
+# Installing the runtime also transitively pulls in GL/VAAPI/codec runtime
 # extensions. VAAPI.Intel is only auto-pulled when the build host has an
 # Intel GPU (download-if=have-intel-gpu), so CI runners skip it; it is
 # installed explicitly so the result is host-independent. The extensions (org.freedesktop.Platform.*), each commit-pinned and verified
@@ -516,7 +523,9 @@ RUN systemctl enable fedora-mojo-flatpak-remotes.service
 RUN set -eu; \
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; \
     flatpak remote-add --if-not-exists flatpark /usr/share/fedora-mojo/flatpark.flatpakrepo; \
-    flatpak install -y --system flathub it.mijorus.gearlever com.github.tchx84.Flatseal org.freedesktop.Platform.VAAPI.Intel//25.08; \
+    flatpak install -y --system flathub org.gnome.Platform//50 org.freedesktop.Platform.VAAPI.Intel//25.08; \
+    flatpak pin --system --remove runtime/org.gnome.Platform/x86_64/50; \
+    flatpak install -y --system --no-deps flathub it.mijorus.gearlever com.github.tchx84.Flatseal; \
     flatpak update -y --system --no-deps --commit=76f4b07aefffc823b3605f9ce11fb9bb9b8beb36e6082ad390408bc7ec778835 it.mijorus.gearlever; \
     flatpak update -y --system --no-deps --commit=ef9fe38e9cb96c170ea579fe1bbf8c76011255d4962d7fc4b3aa4e0a6063f8ae com.github.tchx84.Flatseal; \
     flatpak update -y --system --commit=ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464 org.gnome.Platform//50; \
