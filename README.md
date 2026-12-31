@@ -411,9 +411,14 @@ already-partitioned filesystem.
 On first boot:
 
 1. **Log in** as the local user you created in the installer.
-2. **Optionally join FreeIPA** with `ipa-client-install` (provided by
-   the pre-installed `freeipa-client` package) pointed at your FreeIPA
-   server. Local accounts keep working after enrollment.
+2. **Optionally join FreeIPA** with `sudo ipa-client-install --mkhomedir`
+   (provided by the pre-installed `freeipa-client` package) pointed at
+   your FreeIPA server. `--mkhomedir` creates each FreeIPA user's home
+   directory the first time they log in; without it they have none. If
+   the machine is already enrolled without it, run
+   `sudo authselect enable-feature with-mkhomedir` and
+   `sudo systemctl enable --now oddjobd`. Local accounts keep working
+   after enrollment.
 3. **Homebrew access** is granted by membership in the `brew` group:
    add FreeIPA users to it in FreeIPA, or for a local user create the
    group and add them (`sudo groupadd brew && sudo usermod -aG brew
