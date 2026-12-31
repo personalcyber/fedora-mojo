@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+  # Rebuild and publish every week, so machines get Fedora's updates even when
+  # nothing here changes. Runs on master only.
+  schedule:
+    - cron: "0 3 * * 0" # Sundays at 3:00, summer and winter
+      timezone: America/Los_Angeles
 
 # A new push to a pull request stops the build of the commit it replaces.
 # Builds of master never stop each other: every one is a release.
@@ -44,10 +49,11 @@ jobs:
       - name: Test build script
         run: ./scripts/test-build-image.sh
 
-      # Only published images get a release number; others are 45.0.dev.
+      # Only published images get a release number; others are 45.0.dev. The later
+      # steps and the release job publish only if there is a number.
       - name: Compute release version
         id: version
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -66,7 +72,7 @@ jobs:
       - name: Build image
         env:
           BUILD_CACHE: ghcr.io/${{ github.repository_owner }}/fedora-mojo-build-cache
-          BUILD_CACHE_SCOPE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'master' || 'pr' }}
+          BUILD_CACHE_SCOPE: ${{ steps.version.outputs.version && 'master' || 'pr' }}
           VERSION: ${{ steps.version.outputs.version }}
         run: ./scripts/build-image fedora-mojo:ci ${VERSION:+--build-arg "IMAGE_VERSION=$VERSION"}
 
@@ -77,7 +83,7 @@ jobs:
       # They are copied inside the registry: `podman push` would read and
       # compress the whole image again for each one.
       - name: Push image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: steps.version.outputs.version != ''
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/fedora-mojo
           VERSION: ${{ steps.version.outputs.version }}
@@ -93,7 +99,7 @@ jobs:
   # repository.
   release:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: needs.build.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
