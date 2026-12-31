@@ -19,7 +19,7 @@ out_has() { grep -qF -- "$1" <<< "$OUT"; }
 mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
-# gh api <path>: one run, or the list of master pushes on a day.
+# gh api <path>: one run, or the list of master's runs on a day.
 echo "$2" >> "$FAKE/calls"
 case "$2" in
   repos/o/r/actions/runs/*) cat "$FAKE/run.json" ;;
@@ -38,7 +38,10 @@ new_run() { # new_run <name> <run_number> <created_at> <listed run numbers...>
   shift 3
   runs "$@" > "$FAKE/list.json"
 }
-runs() { printf '%s\n' "$@" | jq -s '{workflow_runs: map({run_number: .})}'; }
+runs() { # runs <run_number>[:<event>]...   (event: push unless given)
+  printf '%s\n' "$@" | jq -R 'split(":") | {run_number: (.[0] | tonumber), event: (.[1] // "push")}' |
+    jq -s '{workflow_runs: .}'
+}
 release() {
   OUT="$(PATH="$tmp/bin:$PATH" FAKE="$FAKE" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=99 \
     RELEASE_VERSION_RETRY_DELAY=0 bash "$DIR/release-version" "${1:-$tmp/Containerfile}" 2>&1)"
@@ -48,12 +51,24 @@ release() {
 new_run first 132 2026-12-22T15:37:13Z 132
 release
 expect "first build of the day is .0" [ "$RC $OUT" = "0 45.20261222.0" ]
-expect "only that day's pushes to master are counted" \
-  grep -qxF 'repos/o/r/actions/workflows/build.yml/runs?branch=master&event=push&created=2026-12-22&per_page=100' "$FAKE/calls"
+expect "only that day's runs of master are asked for" \
+  grep -qxF 'repos/o/r/actions/workflows/build.yml/runs?branch=master&created=2026-12-22&per_page=100' "$FAKE/calls"
 
 new_run third 140 2026-12-22T23:59:59Z 140 132 129
 release
 expect "third build of the day is .2" [ "$RC $OUT" = "0 45.20261222.2" ]
+
+new_run weekly 141 2026-12-27T11:00:05Z 141:schedule 139
+release
+expect "the weekly rebuild gets the next number after a push" [ "$RC $OUT" = "0 45.20261227.1" ]
+
+new_run after-weekly 142 2026-12-27T18:00:00Z 142 141:schedule
+release
+expect "a push after the weekly rebuild doesn't reuse its number" [ "$RC $OUT" = "0 45.20261227.1" ]
+
+new_run manual 143 2026-12-28T12:00:00Z 143 142:workflow_dispatch 141:pull_request
+release
+expect "runs that don't publish aren't counted" [ "$RC $OUT" = "0 45.20261228.0" ]
 
 new_run rerun 129 2026-12-22T14:52:35Z 140 132 129
 release

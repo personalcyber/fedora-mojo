@@ -311,14 +311,15 @@ request before anything is published.
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds
 and validates the image on every push and pull request. On a push to
-`master` it additionally publishes the image to GHCR under these tags:
+`master`, and every Sunday at 3:00 Los Angeles time to pick up Fedora's latest
+updates, it also publishes the image to GHCR under these tags:
 
 | Tag | Example | Points at |
 | --- | --- | --- |
 | `latest` | `latest` | The newest release. Machines follow this one by default. |
 | Fedora release | `45` | The newest release built on that Fedora release. |
 | Version | `45.20261222.0` | One release. |
-| Commit | `<commit-sha>` | The release built from that commit. |
+| Commit | `<commit-sha>` | The newest release built from that commit. |
 
 #### Version numbers
 
@@ -327,7 +328,8 @@ Fedora Mojo is a rolling release, numbered like Fedora's Atomic desktops:
 that starts at 0 each day. The counter can skip a number when a build fails.
 Builds that aren't published (pull requests and local builds) are `45.0.dev`.
 Each version is also a [GitHub release](https://github.com/personalcyber/fedora-mojo/releases)
-listing the pull requests that went into it.
+listing the pull requests that went into it. A weekly rebuild with no merges
+since the last release has none to list.
 
 `bootc status` shows the version of the running, staged and rollback images.
 It is also in the boot menu and in `/etc/os-release` (`IMAGE_VERSION`). To put
@@ -340,8 +342,10 @@ sudo bootc switch ghcr.io/<repository_owner>/fedora-mojo:latest
 
 See [ADR 0012](docs/adr/0012-number-releases-by-fedora-release-and-build-date.md).
 
-No manual steps are required for this — merging to `master` is what
-triggers a publish. To build and validate locally instead (e.g. before
+No manual steps are required for this — merging to `master` or the weekly
+rebuild triggers a publish. GitHub can start a scheduled run late when it is
+busy, and turns the schedule off after 60 days without activity in the
+repository; turn it back on from the workflow's page under **Actions**. To build and validate locally instead (e.g. before
 opening a PR):
 
 ```sh
